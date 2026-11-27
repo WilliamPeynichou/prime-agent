@@ -116,6 +116,12 @@ pub fn supports_keyboard_enhancement_checked_raw() -> io::Result<bool> {
     sys::read_supports_keyboard_enhancement_raw()
 }
 
+/// Windows consoles never bracket raw mode for this check: the stock answer is the raw one.
+#[cfg(all(windows, feature = "events"))]
+pub fn supports_keyboard_enhancement_checked_raw() -> io::Result<bool> {
+    sys::supports_keyboard_enhancement()
+}
+
 /// Tells whether the raw mode is enabled.
 ///
 /// Please have a look at the [raw mode](./index.html#raw-mode) section.

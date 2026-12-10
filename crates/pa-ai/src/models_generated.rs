@@ -4592,7 +4592,7 @@ mod tests {
             .iter()
             .map(|provider| get_models(provider).len())
             .sum();
-        assert_eq!(total, 152, "the TS fallback model list");
+        assert_eq!(total, 156, "the TS fallback model list");
         assert_eq!(
             get_models("prime-inference").len(),
             110,

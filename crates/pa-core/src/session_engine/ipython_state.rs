@@ -23,6 +23,10 @@ use pa_types::session::CustomMessage;
 use crate::kernel::provisioner::IpythonKernelProvisioner;
 use crate::session::manager::SessionManager;
 
+/// The most names the notice lists; a namespace of thousands of names
+/// would otherwise cost thousands of tokens on every later request.
+const MAX_LISTED_NAMES: usize = 120;
+
 /// The notice's `customType` (TS `ipython_state`).
 pub const IPYTHON_STATE_CUSTOM_TYPE: &str = "ipython_state";
 
@@ -144,6 +148,11 @@ fn now_millis() -> u64 {
 pub fn notice_content(pruned: Option<&[String]>, names: Option<&[String]>) -> String {
     let detail = match names {
         None => String::new(),
+        Some(names) if names.len() > MAX_LISTED_NAMES => format!(
+            " These names are still defined: {} \u{2026} and {} more (run dir() to list them).",
+            names[..MAX_LISTED_NAMES].join(", "),
+            names.len() - MAX_LISTED_NAMES
+        ),
         Some(names) if !names.is_empty() => {
             format!(" These names are still defined: {}.", names.join(", "))
         }
@@ -325,6 +334,17 @@ mod tests {
             let names = self.names.clone();
             Box::pin(async move { names })
         }
+    }
+
+    #[test]
+    fn notice_content_caps_the_listed_names() {
+        let names: Vec<String> = (0..MAX_LISTED_NAMES + 30).map(|i| format!("n{i}")).collect();
+        let content = notice_content(None, Some(&names));
+        assert!(content.contains("n119 \u{2026} and 30 more (run dir() to list them)."));
+        assert!(!content.contains("n120"));
+        // Exactly at the cap nothing is elided.
+        let at_cap = notice_content(None, Some(&names[..MAX_LISTED_NAMES]));
+        assert!(at_cap.ends_with("n119."));
     }
 
     #[test]

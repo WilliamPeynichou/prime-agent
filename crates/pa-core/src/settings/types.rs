@@ -99,6 +99,9 @@ pub struct CompactionSettings {
     pub enabled: Option<bool>,
     pub reserve_tokens: Option<u64>,
     pub keep_recent_tokens: Option<u64>,
+    /// Absolute context size at which auto compaction becomes due; the
+    /// earlier of this and the window-derived ceilings wins.
+    pub trigger_tokens: Option<u64>,
     pub agent_callable: Option<bool>,
 }
 

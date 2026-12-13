@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn merge_prefers_overrides_and_merges_nested() {
         let base: Settings = serde_json::from_value(json!({
-            "theme": "prime", "compaction": { "enabled": true, "reserveTokens": 1024 }
+            "theme": "prime", "compaction": { "enabled": true, "reserveTokens": 1024, "triggerTokens": 50000 }
         }))
         .unwrap();
         let overrides: Settings = serde_json::from_value(json!({
@@ -136,6 +136,10 @@ mod tests {
         assert_eq!(
             merged.compaction.as_ref().unwrap().reserve_tokens,
             Some(2048)
+        );
+        assert_eq!(
+            merged.compaction.as_ref().unwrap().trigger_tokens,
+            Some(50_000)
         );
     }
 

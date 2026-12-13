@@ -26,6 +26,9 @@ pub struct CompactionSettings {
     /// before the requested output budget no longer fits.
     pub reserve_tokens: u64,
     pub keep_recent_tokens: u64,
+    /// Optional absolute context size that makes compaction due, whatever
+    /// the window; `None` leaves the window-derived ceilings in charge.
+    pub trigger_tokens: Option<u64>,
 }
 
 impl Default for CompactionSettings {
@@ -34,6 +37,7 @@ impl Default for CompactionSettings {
             enabled: true,
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
+            trigger_tokens: None,
         }
     }
 }
@@ -154,6 +158,7 @@ fn div4(chars: u64) -> u64 {
 ///    request's output budget still fits. `headroom` is
 ///    `max(reserve_tokens, COMBINED_LIMIT_HEADROOM_FLOOR)`, covering the
 ///    chars/4 estimate error.
+/// 3. ABSOLUTE — the optional `trigger_tokens` setting (0 is ignored).
 ///
 /// The TS `shouldCompact` checks only `contextWindow - reserveTokens`
 /// (compaction.ts:223); reserving the output budget is a deliberate
@@ -172,7 +177,12 @@ pub fn compaction_threshold(
     let combined = context_window
         .saturating_sub(max_output_tokens)
         .saturating_sub(headroom);
-    percentage.min(combined)
+    let ceiling = percentage.min(combined);
+    match settings.trigger_tokens.filter(|tokens| *tokens > 0) {
+        // A degenerate window ceiling of 0 stays disabled.
+        Some(trigger) if ceiling > 0 => ceiling.min(trigger),
+        _ => ceiling,
+    }
 }
 
 /// Whether compaction should trigger.
@@ -629,6 +639,7 @@ mod tests {
             enabled: true,
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
+            trigger_tokens: None,
         };
         let messages = vec![
             user_message("f14 auto seed turn", 1),
@@ -648,6 +659,7 @@ mod tests {
             enabled: false,
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
+            trigger_tokens: None,
         };
         assert!(!threshold_compaction_due(&messages, 128_000, 0, &disabled));
         assert!(!threshold_compaction_due(&messages, 0, 0, &settings));
@@ -720,6 +732,7 @@ mod tests {
             enabled: true,
             reserve_tokens: 1,
             keep_recent_tokens: 10,
+            trigger_tokens: None,
         };
         assert_eq!(compaction_threshold(131_072, 32_768, &settings), 94_208);
         // An output budget that cannot fit any context disables the
@@ -738,6 +751,30 @@ mod tests {
     }
 
     #[test]
+    fn trigger_tokens_makes_compaction_due_early() {
+        // 128_000 window: the unset threshold is 128_000 - 16_384 reserve.
+        let unset = CompactionSettings::default();
+        assert_eq!(compaction_threshold(128_000, 0, &unset), 111_616);
+        assert!(!should_compact(60_000, 128_000, 0, &unset));
+        let early = CompactionSettings {
+            trigger_tokens: Some(50_000),
+            ..Default::default()
+        };
+        assert_eq!(compaction_threshold(128_000, 0, &early), 50_000);
+        assert!(should_compact(60_000, 128_000, 0, &early));
+        assert!(!should_compact(40_000, 128_000, 0, &early));
+        // A trigger above the window-derived ceiling changes nothing, and
+        // 0 is ignored.
+        for trigger in [500_000, 0] {
+            let settings = CompactionSettings {
+                trigger_tokens: Some(trigger),
+                ..Default::default()
+            };
+            assert_eq!(compaction_threshold(128_000, 0, &settings), 111_616);
+        }
+    }
+
+    #[test]
     fn stale_pre_compaction_usage_never_retriggers() {
         // After a compaction the retained tail still carries its
         // pre-compaction usage; the newer compaction boundary guards it.
@@ -745,6 +782,7 @@ mod tests {
             enabled: true,
             reserve_tokens: 127_500,
             keep_recent_tokens: 10,
+            trigger_tokens: None,
         };
         let messages = vec![
             compaction_summary(10),

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import time
 import types
 from dataclasses import dataclass
 from pathlib import Path
@@ -417,11 +419,21 @@ async def collect(
         raise TypeError(
             f"targets must be None, a target, or a list of targets, got {type(targets).__name__}"
         )
-    payload = await host_request("rlm.collect", {"targets": selectors, "timeout_ms": timeout_ms})
-    results = payload.get("results")
-    if not isinstance(results, list):
-        raise RuntimeError("rlm.collect returned an invalid results list")
-    return [_child_result_from_payload(entry) for entry in results]
+    # The host may answer before the timeout (it waits at most once per child),
+    # so keep asking with the remaining time until all results settle.
+    deadline = time.monotonic() + timeout_ms / 1000
+    request_ms = timeout_ms
+    while True:
+        payload = await host_request("rlm.collect", {"targets": selectors, "timeout_ms": request_ms})
+        results = payload.get("results")
+        if not isinstance(results, list):
+            raise RuntimeError("rlm.collect returned an invalid results list")
+        collected = [_child_result_from_payload(entry) for entry in results]
+        remaining = deadline - time.monotonic()
+        if not timeout_ms or remaining <= 0 or all(child.settled for child in collected):
+            return collected
+        await asyncio.sleep(min(1.0, remaining))
+        request_ms = max(1, int((deadline - time.monotonic()) * 1000))
 
 
 RLM_PROGRESS_NOTE_MAX_LENGTH = 512

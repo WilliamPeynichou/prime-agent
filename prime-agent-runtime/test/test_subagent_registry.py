@@ -542,6 +542,74 @@ class RlmCollectTest(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "collect target"):
             asyncio.run(rlm_module.rlm.collect(["ok", ""]))
 
+    def test_collect_repeats_request_until_children_settle(self) -> None:
+        def reply(settled: bool) -> dict:
+            return {
+                "results": [
+                    {
+                        "rlm_child_id": "sub-a1",
+                        "session_name": "worker-a",
+                        "session_dir": "/tmp/parent/sub-a1",
+                        "status": "done" if settled else "running",
+                        "settled": settled,
+                    }
+                ]
+            }
+
+        host_request = AsyncMock(side_effect=[reply(False), reply(False), reply(True)])
+        sleep = AsyncMock()
+
+        with patch.object(rlm_module, "host_request", host_request):
+            with patch.object(rlm_module.asyncio, "sleep", sleep):
+                results = asyncio.run(rlm_module.rlm.collect("worker-a", timeout_ms=60_000))
+
+        self.assertTrue(results[0].settled)
+        self.assertEqual(host_request.await_count, 3)
+        timeouts = [call.args[1]["timeout_ms"] for call in host_request.await_args_list]
+        self.assertTrue(all(0 < value <= 60_000 for value in timeouts))
+        self.assertEqual(sleep.await_count, 2)
+
+    def test_collect_returns_snapshot_when_timeout_elapses(self) -> None:
+        host_request = AsyncMock(
+            return_value={
+                "results": [
+                    {
+                        "rlm_child_id": "sub-a1",
+                        "session_name": "worker-a",
+                        "session_dir": "/tmp/parent/sub-a1",
+                        "status": "running",
+                        "settled": False,
+                    }
+                ]
+            }
+        )
+
+        with patch.object(rlm_module, "host_request", host_request):
+            results = asyncio.run(rlm_module.rlm.collect(timeout_ms=150))
+
+        self.assertFalse(results[0].settled)
+        self.assertGreater(host_request.await_count, 1)
+
+    def test_collect_zero_timeout_is_a_single_request(self) -> None:
+        host_request = AsyncMock(
+            return_value={
+                "results": [
+                    {
+                        "rlm_child_id": "sub-a1",
+                        "session_name": "worker-a",
+                        "session_dir": "/tmp/parent/sub-a1",
+                        "status": "running",
+                        "settled": False,
+                    }
+                ]
+            }
+        )
+
+        with patch.object(rlm_module, "host_request", host_request):
+            asyncio.run(rlm_module.rlm.collect())
+
+        host_request.assert_awaited_once_with("rlm.collect", {"targets": [], "timeout_ms": 0})
+
     def test_collect_rejects_invalid_payloads(self) -> None:
         host_request = AsyncMock(return_value={"results": [{"rlm_child_id": "sub-x", "status": "nonsense"}]})
 

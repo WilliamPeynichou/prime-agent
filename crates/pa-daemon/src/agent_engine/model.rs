@@ -455,6 +455,33 @@ impl AgentSessionEngine {
         (resolved.api_key, resolved.headers)
     }
 
+    /// Re-reads the credentials of the live provider target. The stream sends the key resolved
+    /// at the last build or model switch, so an auth.json the host rewrote since (a rotated
+    /// OAuth token) never reached a running session: every later request, and the one retry an
+    /// auth failure gets, resent the revoked key. A key that cannot be resolved (expired and
+    /// not refreshable) never replaces the one in use.
+    pub(crate) fn refresh_target_credentials(&self) {
+        let Some(model) = self
+            .provider_target
+            .read()
+            .expect("provider target lock")
+            .as_ref()
+            .map(|target| target.model.clone())
+        else {
+            return;
+        };
+        let (Some(api_key), headers) = self.resolve_request_key_and_headers(&model) else {
+            return;
+        };
+        let mut slot = self.provider_target.write().expect("provider target lock");
+        if let Some(target) = slot.as_mut().filter(|target| {
+            target.model == model && target.api_key.as_deref() != Some(api_key.as_str())
+        }) {
+            target.api_key = Some(api_key);
+            target.headers = headers;
+        }
+    }
+
     /// (auth storage, then the models.json provider `apiKey` — the same
     /// sources `getApiKeyAndHeaders` merges in the TS product).
     pub(crate) fn resolve_request_api_key(&self, model: &Model) -> Option<String> {

@@ -211,6 +211,10 @@ impl AgentSessionEngine {
                         if !first {
                             drop_trailing_assistant(&agent).await;
                         }
+                        // The host may have rotated the credential since the
+                        // last attempt: a retry after a rejected key must
+                        // not resend that key.
+                        self.refresh_target_credentials();
                         match self
                             .run_turn_once(
                                 &agent,

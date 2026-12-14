@@ -441,6 +441,61 @@ async fn request_auth_carries_the_stored_team_header() {
     );
 }
 
+/// A host that rotates an OAuth token rewrites auth.json while the session
+/// lives (Claake's sidecar sync): every turn attempt re-reads it, so the one
+/// retry an auth failure gets never resends the revoked key, and a key that
+/// cannot be resolved never replaces the one in use.
+#[test]
+fn each_turn_attempt_adopts_the_credentials_a_host_rewrote() {
+    let _faux = FAUX_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let agent_dir = dir.path().join("agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let write_key = |key: Option<&str>| {
+        let auth = key.map_or_else(
+            || serde_json::json!({}),
+            |key| serde_json::json!({ "faux": { "type": "api_key", "key": key } }),
+        );
+        std::fs::write(agent_dir.join("auth.json"), auth.to_string()).unwrap();
+    };
+    write_key(Some("first-key"));
+    let engine = AgentSessionEngine::new(AgentEngineConfig {
+        cwd: dir.path().to_path_buf(),
+        agent_dir: agent_dir.clone(),
+        provider: None,
+        model: None,
+        api_key: None,
+        thinking: None,
+        session_dir: None,
+        session_file: None,
+        faux_script: Some(serde_json::json!({ "responses": ["one", "two", "three"] }).to_string()),
+        supervisor_link: None,
+        telemetry_disabled: Some(true),
+        cron_store: None,
+        queued_steering_probe: None,
+    })
+    .unwrap();
+    let pinned_key = || {
+        engine
+            .provider_target
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|target| target.api_key.clone())
+    };
+    let mut events = Vec::new();
+    admit(&engine, "hi".to_string(), &mut events);
+    assert_eq!(pinned_key().as_deref(), Some("first-key"));
+    write_key(Some("rotated-key"));
+    admit(&engine, "again".to_string(), &mut events);
+    assert_eq!(pinned_key().as_deref(), Some("rotated-key"));
+    write_key(None);
+    admit(&engine, "last".to_string(), &mut events);
+    assert_eq!(pinned_key().as_deref(), Some("rotated-key"));
+}
+
 /// The revival race this lane fixes (the 2026-09-23 05:57 fleet kill):
 /// a revived session (scheduled wake / update restore / worker
 /// relaunch — a create without model flags) resolves against the cold

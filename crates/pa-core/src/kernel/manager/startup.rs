@@ -1,6 +1,7 @@
 //! Startup and child wiring: kernel process spawn, python resolution, stderr
 //! capture, and readiness handshake.
 
+use super::wrapper::KernelWrapper;
 use super::{
     anyhow, live_kernels, lock, oneshot, orphan_journal, parse_event, Arc, AsyncReadExt, BufReader,
     ChildHandle, Duration, ExitInfo, HashMap, Inner, KernelShutdownOptions, KernelStartOptions,
@@ -133,11 +134,15 @@ impl Inner {
         self: &Arc<Self>,
         options: &KernelStartOptions,
     ) -> anyhow::Result<()> {
+        // A malformed wrapper fails the start before any state change, so the
+        // kernel never launches unsandboxed by accident.
+        let wrapper;
         {
             let mut g = lock(&self.guarded);
             if g.state != KernelState::Idle {
                 return Ok(());
             }
+            wrapper = KernelWrapper::from_env()?;
             g.start_generation += 1;
             g.state = KernelState::Starting;
         }
@@ -179,7 +184,10 @@ impl Inner {
             std::process::id().to_string(),
         );
         let cwd = self.options.cwd.clone();
-        let mut command = tokio::process::Command::new(&python);
+        let mut command = match &wrapper {
+            Some(wrapper) => wrapper.command(&python),
+            None => tokio::process::Command::new(&python),
+        };
         command
             .args(["-m", "rlm.repl"])
             .stdin(std::process::Stdio::piped())

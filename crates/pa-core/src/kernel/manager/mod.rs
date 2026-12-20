@@ -446,6 +446,7 @@ mod requests;
 mod snapshot;
 mod startup;
 mod teardown;
+mod wrapper;
 
 use requests::{append_truncated, describe_failure, Signal};
 

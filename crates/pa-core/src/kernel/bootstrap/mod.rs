@@ -135,7 +135,9 @@ static IN_FLIGHT: Mutex<InFlightBootstrap> = Mutex::new(None);
 ///
 /// # Errors
 ///
-/// Returns an error when the `PRIME_AGENT_KERNEL_PYTHON` override points to
+/// Returns an error when `PRIME_AGENT_KERNEL_WRAPPER` is malformed (every
+/// interpreter and `uv` spawn here runs behind it when set), when the
+/// `PRIME_AGENT_KERNEL_PYTHON` override points to
 /// a Python missing the kernel runtime or default packages, when a writable
 /// venv directory cannot be resolved, or when the kernel venv bootstrap or
 /// its skill sync fails (the failure is formatted with remediation hints,
@@ -146,6 +148,7 @@ static IN_FLIGHT: Mutex<InFlightBootstrap> = Mutex::new(None);
 /// The in-flight promise stores its outcome under the same lock that takes
 /// it, so the internal `expect` on the stored outcome is unreachable.
 pub async fn ensure_kernel_python(options: EnsureKernelPythonOptions) -> anyhow::Result<PathBuf> {
+    crate::kernel::wrapper::KernelWrapper::from_env()?;
     let python_skills = normalize_python_skills(&options.python_skills);
     let key = [
         std::env::var("PRIME_AGENT_KERNEL_PYTHON").unwrap_or_default(),

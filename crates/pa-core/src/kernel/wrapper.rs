@@ -1,21 +1,23 @@
-//! Optional command prefix for the kernel process, set by the embedding host.
+//! Optional command prefix for every host process that executes the kernel
+//! venv (the kernel itself, the runtime probe, `uv` against the venv), set by
+//! the embedding host.
 
-use std::path::Path;
+use std::ffi::OsStr;
 
 use anyhow::{anyhow, Context};
 
 const WRAPPER_ENV: &str = "PRIME_AGENT_KERNEL_WRAPPER";
 
 /// Command prefix from `PRIME_AGENT_KERNEL_WRAPPER` (a JSON array of strings).
-/// The wrapper must `exec` the interpreter so the spawned pid stays the kernel pid.
+/// The wrapper must `exec` the program so the spawned pid stays the process pid.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct KernelWrapper(Vec<String>);
+pub(crate) struct KernelWrapper(Vec<String>);
 
 impl KernelWrapper {
     /// Read the wrapper from this process's environment. Unset or empty means
-    /// no wrapper; any other malformed value is an error so the kernel never
-    /// starts unsandboxed by accident. Ignored on Windows.
-    pub(super) fn from_env() -> anyhow::Result<Option<Self>> {
+    /// no wrapper; any other malformed value is an error so nothing that runs
+    /// kernel-writable code starts unsandboxed by accident. Ignored on Windows.
+    pub(crate) fn from_env() -> anyhow::Result<Option<Self>> {
         if cfg!(windows) {
             return Ok(None);
         }
@@ -40,16 +42,32 @@ impl KernelWrapper {
         Ok(Some(Self(prefix)))
     }
 
-    /// `prefix[0] prefix[1..] <python> -m rlm.repl`.
-    pub(super) fn command(&self, python: &Path) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(&self.0[0]);
-        command.args(&self.0[1..]).arg(python);
-        command
+    /// `prefix[0] prefix[1..] <program>`, or plain `<program>` without a wrapper.
+    pub(crate) fn command(wrapper: Option<&Self>, program: &OsStr) -> std::process::Command {
+        match wrapper {
+            Some(Self(prefix)) => {
+                let mut command = std::process::Command::new(&prefix[0]);
+                command.args(&prefix[1..]).arg(program);
+                command
+            }
+            None => std::process::Command::new(program),
+        }
     }
+}
+
+/// A command for `program` wrapped per the current environment. Use for every
+/// host spawn that executes the kernel venv's interpreter or `uv` against it.
+pub(crate) fn host_command(program: impl AsRef<OsStr>) -> anyhow::Result<std::process::Command> {
+    Ok(KernelWrapper::command(
+        KernelWrapper::from_env()?.as_ref(),
+        program.as_ref(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
     use super::KernelWrapper;
 
     #[test]
@@ -85,5 +103,16 @@ mod tests {
                 "{raw:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn command_puts_the_program_after_the_prefix() {
+        let wrapper = KernelWrapper::parse(r#"["/bin/sandbox","--"]"#).expect("valid");
+        let command = KernelWrapper::command(wrapper.as_ref(), OsStr::new("/venv/bin/python"));
+        assert_eq!(command.get_program(), "/bin/sandbox");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["--", "/venv/bin/python"]
+        );
     }
 }

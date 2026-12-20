@@ -13,7 +13,10 @@ fn python_imports(python: &str, module_name: &str) -> bool {
 }
 
 fn run_quiet(command: &str, args: &[&str]) -> bool {
-    let mut child = std::process::Command::new(command);
+    // `ensure_kernel_python` rejects a malformed wrapper before any probe runs.
+    let Ok(mut child) = crate::kernel::wrapper::host_command(command) else {
+        return false;
+    };
     child
         .args(args)
         .stdin(Stdio::null())

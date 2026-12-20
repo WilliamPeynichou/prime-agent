@@ -1,7 +1,6 @@
 //! Startup and child wiring: kernel process spawn, python resolution, stderr
 //! capture, and readiness handshake.
 
-use super::wrapper::KernelWrapper;
 use super::{
     anyhow, live_kernels, lock, oneshot, orphan_journal, parse_event, Arc, AsyncReadExt, BufReader,
     ChildHandle, Duration, ExitInfo, HashMap, Inner, KernelShutdownOptions, KernelStartOptions,
@@ -9,6 +8,7 @@ use super::{
     MAX_KERNEL_STDERR_CHARS, MAX_KERNEL_STDERR_LOG_BYTES, MAX_PROTOCOL_LINE_BYTES,
     READY_TIMEOUT_MS, REPL_PROTOCOL_VERSION,
 };
+use crate::kernel::wrapper::KernelWrapper;
 
 // ---------------------------------------------------------------------------
 // Startup and child wiring
@@ -184,10 +184,10 @@ impl Inner {
             std::process::id().to_string(),
         );
         let cwd = self.options.cwd.clone();
-        let mut command = match &wrapper {
-            Some(wrapper) => wrapper.command(&python),
-            None => tokio::process::Command::new(&python),
-        };
+        let mut command = tokio::process::Command::from(KernelWrapper::command(
+            wrapper.as_ref(),
+            python.as_os_str(),
+        ));
         command
             .args(["-m", "rlm.repl"])
             .stdin(std::process::Stdio::piped())

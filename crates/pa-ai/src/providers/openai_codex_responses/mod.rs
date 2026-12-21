@@ -22,11 +22,12 @@ use crate::providers::openai_codex_responses::errors::{
 };
 use crate::providers::openai_codex_responses::request::{
     build_sse_headers, build_websocket_headers, create_codex_request_id, extract_account_id,
-    resolve_codex_url, resolve_codex_websocket_url,
+    resolve_codex_url, resolve_codex_websocket_url, set_header,
 };
 use crate::providers::openai_codex_responses::session::{
-    clear_continuation, is_websocket_sse_fallback_active, record_request_stats,
+    clear_continuation, is_websocket_sse_fallback_active, record_request_stats, record_turn_state,
     record_websocket_failure, record_websocket_sse_fallback, take_continuation_for,
+    turn_state_for_request, CODEX_TURN_STATE_HEADER,
 };
 use crate::providers::openai_codex_responses::websocket::{
     acquire_websocket, build_cached_websocket_request_body, release_connection, ContinuationState,
@@ -212,20 +213,25 @@ async fn run_stream(
 
     let session_id = options.base.session_id.clone();
     let websocket_request_id = session_id.clone().unwrap_or_else(create_codex_request_id);
-    let sse_headers = build_sse_headers(
+    let turn_state = turn_state_for_request(session_id.as_deref(), continues_turn(context));
+    let mut sse_headers = build_sse_headers(
         model.headers.as_ref(),
         options.base.headers.as_ref(),
         &account_id,
         &api_key,
         session_id.as_deref(),
     );
-    let websocket_headers = build_websocket_headers(
+    let mut websocket_headers = build_websocket_headers(
         model.headers.as_ref(),
         options.base.headers.as_ref(),
         &account_id,
         &api_key,
         &websocket_request_id,
     );
+    if let Some(turn_state) = &turn_state {
+        set_header(&mut sse_headers, CODEX_TURN_STATE_HEADER, turn_state);
+        set_header(&mut websocket_headers, CODEX_TURN_STATE_HEADER, turn_state);
+    }
     let body_json = body.to_string();
     let transport = options.base.transport.unwrap_or(Transport::Auto);
     let websocket_disabled_for_session =
@@ -247,6 +253,7 @@ async fn run_stream(
                 &options,
                 &body,
                 &websocket_headers,
+                turn_state.as_deref(),
                 output,
                 writer,
                 &mut websocket_started,
@@ -352,6 +359,14 @@ async fn run_stream(
         );
     }
 
+    record_turn_state(
+        session_id.as_deref(),
+        response
+            .headers
+            .get(CODEX_TURN_STATE_HEADER)
+            .map(String::as_str),
+    );
+
     if response.status >= 400 {
         let api_error = parse_error_response(&mut response).await;
         return Err(api_error.into_provider_error());
@@ -372,6 +387,35 @@ async fn run_stream(
     }
 
     Ok(())
+}
+
+/// Whether this request belongs to the turn of the previous one: the last
+/// assistant message still waits for its tool results. Messages steered in
+/// while tools run stay in the same turn.
+fn continues_turn(context: &Context) -> bool {
+    context
+        .messages
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            crate::types::Message::Assistant(assistant) => Some(assistant.stop_reason),
+            _ => None,
+        })
+        .is_some_and(|stop_reason| stop_reason == StopReason::ToolUse)
+}
+
+/// The sticky-routing token of a `response.metadata` event. A reused
+/// WebSocket has no new handshake, so the server sends the token this way.
+fn metadata_turn_state(event: &Value) -> Option<&str> {
+    if event.get("type")?.as_str()? != "response.metadata" {
+        return None;
+    }
+    event
+        .get("headers")?
+        .as_object()?
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(CODEX_TURN_STATE_HEADER))
+        .and_then(|(_, value)| value.as_str())
 }
 
 /// Whether one parsed Codex WebSocket event can produce assistant output
@@ -407,6 +451,7 @@ async fn run_websocket_attempt(
     options: &OpenAICodexResponsesOptions,
     body: &Value,
     websocket_headers: &[(String, String)],
+    turn_state: Option<&str>,
     output: &mut AssistantMessage,
     writer: &AssistantMessageEventWriter,
     websocket_started: &mut bool,
@@ -437,11 +482,16 @@ async fn run_websocket_attempt(
     } else {
         None
     };
-    let request_body = build_cached_websocket_request_body(
+    let mut request_body = build_cached_websocket_request_body(
         continuation.as_ref(),
         full_body,
         connection.connection_id,
     );
+    // Only on the sent frame: `full_body` anchors the next continuation, which
+    // requires every field but the input to stay identical.
+    if let Some(turn_state) = turn_state {
+        request_body["client_metadata"][CODEX_TURN_STATE_HEADER] = json!(turn_state);
+    }
     if let Some(session_id) = session_id {
         record_request_stats(
             session_id,
@@ -474,6 +524,7 @@ async fn run_websocket_attempt(
             while let Some(event) = events.recv().await {
                 match event {
                     websocket::WorkerEvent::Event(event) => {
+                        record_turn_state(session_id, metadata_turn_state(&event));
                         // Codex can emit lifecycle, telemetry, or vendor
                         // metadata before rejecting a stale continuation.
                         // Keep the attempt retryable until an event can
@@ -1590,5 +1641,55 @@ mod tests {
             bodies[2].get("previous_response_id").is_none(),
             "the retry sends the full context: {bodies:?}"
         );
+    }
+
+    /// The sticky-routing token of a turn is replayed on its next requests,
+    /// keeps the continuation chain, and never reaches the following turn.
+    #[tokio::test]
+    async fn turn_state_is_replayed_within_a_turn_only() {
+        let with_metadata = |turn_state: &str, mut events: Vec<Value>| {
+            events.insert(
+                0,
+                json!({
+                    "type": "response.metadata",
+                    "headers": { "X-Codex-Turn-State": turn_state },
+                }),
+            );
+            events
+        };
+        let server = spawn_scripted_codex_server(vec![vec![
+            with_metadata("ts-1", codex_response_events("resp_1", "msg_1", "Hello")),
+            with_metadata("ts-late", codex_response_events("resp_2", "msg_2", "Hello")),
+            codex_response_events("resp_3", "msg_3", "Hello"),
+            codex_response_events("resp_4", "msg_4", "Hello"),
+        ]])
+        .await;
+        let model = codex_test_model(server.port);
+        let session_id = format!("session-turn-state-{}", std::process::id());
+        let options = codex_test_options(&server, &session_id);
+        let finished =
+            stream_openai_codex_responses(&model, &codex_test_context("Say hello"), Some(&options))
+                .result()
+                .await;
+        assert_eq!(finished.stop_reason, StopReason::Stop);
+        let waiting_for_tools = AssistantMessage {
+            stop_reason: StopReason::ToolUse,
+            ..finished.clone()
+        };
+        for previous in [&waiting_for_tools, &waiting_for_tools, &finished] {
+            let context = codex_followup_context(previous, "Go on");
+            let reply = stream_openai_codex_responses(&model, &context, Some(&options))
+                .result()
+                .await;
+            assert_eq!(reply.stop_reason, StopReason::Stop);
+        }
+
+        let bodies = server.sent_bodies.lock().expect("bodies").clone();
+        let sent: Vec<Option<&str>> = bodies
+            .iter()
+            .map(|body| body["client_metadata"][CODEX_TURN_STATE_HEADER].as_str())
+            .collect();
+        assert_eq!(sent, [None, Some("ts-1"), Some("ts-1"), None]);
+        assert_eq!(bodies[1]["previous_response_id"], "resp_1");
     }
 }

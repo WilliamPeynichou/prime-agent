@@ -33,6 +33,37 @@ pub struct SessionState {
     pub connections: HashMap<String, CachedConnection>,
     pub stats: HashMap<String, WebSocketDebugStats>,
     pub sse_fallback_sessions: HashSet<String>,
+    /// Sticky-routing token of each session's current turn.
+    pub turn_states: HashMap<String, String>,
+}
+
+/// Response header, request header, and `client_metadata` key of the
+/// sticky-routing token. Without it `ChatGPT` may send each request of a turn
+/// to a machine that does not hold the session's prompt cache.
+pub const CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
+
+/// The token to replay with this request. The server contract limits a token
+/// to the turn that received it, so a new turn drops the previous one.
+pub fn turn_state_for_request(session_id: Option<&str>, continues_turn: bool) -> Option<String> {
+    let mut state = session_state().lock().ok()?;
+    let session_id = session_id?;
+    if !continues_turn {
+        state.turn_states.remove(session_id);
+    }
+    state.turn_states.get(session_id).cloned()
+}
+
+/// Keep the first token the server sends in a turn; later ones are ignored.
+pub fn record_turn_state(session_id: Option<&str>, turn_state: Option<&str>) {
+    let (Some(session_id), Some(turn_state)) = (session_id, turn_state) else {
+        return;
+    };
+    if let Ok(mut state) = session_state().lock() {
+        state
+            .turn_states
+            .entry(session_id.to_string())
+            .or_insert_with(|| turn_state.to_string());
+    }
 }
 
 pub fn session_state() -> &'static Mutex<SessionState> {
@@ -112,6 +143,10 @@ pub fn close_websocket_sessions(session_id: Option<&str>) {
     let Ok(mut state) = session_state().lock() else {
         return;
     };
+    match session_id {
+        Some(session_id) => drop(state.turn_states.remove(session_id)),
+        None => state.turn_states.clear(),
+    }
     let entries: Vec<mpsc::Sender<WorkerCommand>> = match session_id {
         Some(session_id) => state
             .connections

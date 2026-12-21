@@ -130,7 +130,7 @@ pub fn build_websocket_headers(
 }
 
 /// Case-insensitive header set (mirrors the `Headers` semantics in the TS).
-fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+pub fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
     headers.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
     headers.push((name.to_string(), value.to_string()));
 }

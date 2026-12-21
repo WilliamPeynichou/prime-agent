@@ -29,7 +29,9 @@ use crate::providers::openai_codex_responses::errors::{
     WEBSOCKET_CLOSE_CODE_PROTOCOL, WEBSOCKET_CLOSE_CODE_STATUS, WEBSOCKET_CLOSE_CODE_TOO_BIG,
     WEBSOCKET_CONNECTION_ENDED_REASON,
 };
-use crate::providers::openai_codex_responses::session::{session_state, CachedConnection};
+use crate::providers::openai_codex_responses::session::{
+    record_turn_state, session_state, CachedConnection, CODEX_TURN_STATE_HEADER,
+};
 
 pub const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=2026-02-06";
 pub(crate) const SESSION_WEBSOCKET_CACHE_TTL_MS: u64 = 5 * 60 * 1000;
@@ -196,7 +198,7 @@ async fn spawn_connection_worker(
     url: &str,
     headers: &[(String, String)],
     signal: Option<CancellationToken>,
-) -> Result<(mpsc::Sender<WorkerCommand>, u64), CodexStreamError> {
+) -> Result<(mpsc::Sender<WorkerCommand>, u64, Option<String>), CodexStreamError> {
     let mut request = url.into_client_request().map_err(|error| {
         CodexStreamError::Transport(WebSocketTransportError::runtime(format!(
             "WebSocket connection to '{url}' failed: {error}"
@@ -224,7 +226,7 @@ async fn spawn_connection_worker(
     }
 
     let connect = tokio_tungstenite::connect_async(request);
-    let (stream, _response) = match signal.as_ref() {
+    let (stream, response) = match signal.as_ref() {
         Some(signal) => {
             tokio::select! {
                 () = signal.cancelled() => return Err(CodexStreamError::Aborted),
@@ -235,10 +237,15 @@ async fn spawn_connection_worker(
     }
     .map_err(|error| CodexStreamError::Transport(bun_connect_failure(url, &error)))?;
 
+    let turn_state = response
+        .headers()
+        .get(CODEX_TURN_STATE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let connection_id = next_connection_id();
     let (command_tx, command_rx) = mpsc::channel::<WorkerCommand>(4);
     tokio::spawn(connection_worker(stream, command_rx, signal));
-    Ok((command_tx, connection_id))
+    Ok((command_tx, connection_id, turn_state))
 }
 
 /// Port of `parseWebSocket`: per-request event forwarding with completion
@@ -453,7 +460,7 @@ pub async fn acquire_websocket(
 ) -> Result<AcquiredConnection, CodexStreamError> {
     let Some(session_id) = session_id else {
         // No session: uncached one-shot connection, closed after the request.
-        let (worker, connection_id) = spawn_connection_worker(url, headers, signal).await?;
+        let (worker, connection_id, _) = spawn_connection_worker(url, headers, signal).await?;
         return Ok(AcquiredConnection {
             worker,
             session_id: None,
@@ -495,7 +502,8 @@ pub async fn acquire_websocket(
             .get(session_id)
             .is_some_and(|entry| entry.busy)
     });
-    let (worker, connection_id) = spawn_connection_worker(url, headers, signal).await?;
+    let (worker, connection_id, turn_state) = spawn_connection_worker(url, headers, signal).await?;
+    record_turn_state(Some(session_id), turn_state.as_deref());
 
     let cached = if entry_busy {
         false

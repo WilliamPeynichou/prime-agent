@@ -338,7 +338,9 @@ mod tests {
 
     #[test]
     fn notice_content_caps_the_listed_names() {
-        let names: Vec<String> = (0..MAX_LISTED_NAMES + 30).map(|i| format!("n{i}")).collect();
+        let names: Vec<String> = (0..MAX_LISTED_NAMES + 30)
+            .map(|i| format!("n{i}"))
+            .collect();
         let content = notice_content(None, Some(&names));
         assert!(content.contains("n119 \u{2026} and 30 more (run dir() to list them)."));
         assert!(!content.contains("n120"));

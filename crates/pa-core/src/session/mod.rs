@@ -287,6 +287,42 @@ pub fn get_latest_compaction_entry(entries: &[FileEntry]) -> Option<&CompactionE
     })
 }
 
+/// Compaction `details` key: the kept messages lose their thinking blocks.
+pub(crate) const KEPT_THINKING_DROPPED: &str = "keptThinkingDropped";
+
+/// Remove the thinking blocks of finished turns. The prompt cache is rewritten
+/// after a compaction anyway, so this is the one moment where it costs nothing.
+/// A turn still waiting for tool results keeps them: the API requires them.
+/// Other APIs tie reasoning items to their tool calls and are left alone.
+fn drop_finished_thinking(messages: &mut [AgentMessage]) {
+    use pa_types::ai::{AssistantContentBlock, StopReason};
+    let turn_is_open = messages
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            AgentMessage::Assistant(assistant) => Some(assistant.stop_reason),
+            _ => None,
+        })
+        .is_some_and(|stop_reason| stop_reason == StopReason::ToolUse);
+    let finished = if turn_is_open {
+        messages
+            .iter()
+            .rposition(|message| matches!(message, AgentMessage::User(_)))
+            .unwrap_or(0)
+    } else {
+        messages.len()
+    };
+    for message in &mut messages[..finished] {
+        if let AgentMessage::Assistant(assistant) = message {
+            if assistant.api == "anthropic-messages" {
+                assistant
+                    .content
+                    .retain(|block| !matches!(block, AssistantContentBlock::Thinking(_)));
+            }
+        }
+    }
+}
+
 /// Reconstructed conversation state at a leaf.
 pub struct SessionContext {
     pub messages: Vec<AgentMessage>,
@@ -442,6 +478,13 @@ pub fn build_session_context(entries: &[FileEntry], leaf_id: Option<&str>) -> Se
                 append_message(&entries[index], &mut retained, keep_digest_entry_id);
             }
         }
+        if payload
+            .details
+            .as_ref()
+            .is_some_and(|details| details[KEPT_THINKING_DROPPED] == true)
+        {
+            drop_finished_thinking(&mut retained);
+        }
         let summary_harness_digest = if summary_yields_snapshot {
             None
         } else {
@@ -560,6 +603,56 @@ mod context_tests {
             session_context.messages[1],
             AgentMessage::Assistant(_)
         ));
+    }
+
+    /// Thinking and text blocks per assistant message of the rebuilt context.
+    fn kept_blocks(details: &str, api: &str, last_stop: &str) -> Vec<usize> {
+        let assistant = |id: &str, parent: &str, stop: &str| {
+            let mut row: serde_json::Value =
+                serde_json::from_str(&assistant_json(id, parent, "claude-x", 1)).unwrap();
+            row["message"]["api"] = serde_json::json!(api);
+            row["message"]["stopReason"] = serde_json::json!(stop);
+            row["message"]["content"] = serde_json::json!([
+                { "type": "thinking", "thinking": "hm", "thinkingSignature": "sig" },
+                { "type": "text", "text": "answer" }
+            ]);
+            row.to_string()
+        };
+        let user = |id: &str, parent: &str| {
+            format!(
+                r#"{{"type":"message","id":"{id}","parentId":"{parent}","timestamp":"2024-01-01T00:00:01.000Z","message":{{"role":"user","content":"go","timestamp":0}}}}"#
+            )
+        };
+        let content = [
+            r#"{"type":"session","id":"s","timestamp":"2024-01-01T00:00:00.000Z","cwd":"/w","version":3}"#.to_string(),
+            user("u1", "s"),
+            assistant("a1", "u1", "stop"),
+            user("u2", "a1"),
+            assistant("a2", "u2", last_stop),
+            format!(
+                r#"{{"type":"compaction","id":"c1","parentId":"a2","timestamp":"2024-01-01T00:00:03.000Z","summary":"s","firstKeptEntryId":"u1","tokensBefore":1,"details":{details}}}"#
+            ),
+            assistant("a3", "c1", "stop"),
+        ]
+        .join("\n");
+        build_session_context(&parse_session_entries(&content), None)
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                AgentMessage::Assistant(assistant) => Some(assistant.content.len()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compaction_drops_kept_thinking_of_finished_turns_only() {
+        let on = r#"{"keptThinkingDropped":true}"#;
+        assert_eq!(kept_blocks("{}", "anthropic-messages", "stop"), [2, 2, 2]);
+        assert_eq!(kept_blocks(on, "anthropic-messages", "stop"), [1, 1, 2]);
+        // The last kept turn still waits for its tool results.
+        assert_eq!(kept_blocks(on, "anthropic-messages", "toolUse"), [1, 2, 2]);
+        assert_eq!(kept_blocks(on, "openai-codex-responses", "stop"), [2, 2, 2]);
     }
 
     #[test]

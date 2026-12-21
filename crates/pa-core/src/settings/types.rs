@@ -102,6 +102,9 @@ pub struct CompactionSettings {
     /// Absolute context size at which auto compaction becomes due; the
     /// earlier of this and the window-derived ceilings wins.
     pub trigger_tokens: Option<u64>,
+    /// Leave the thinking blocks of the kept messages out of the context
+    /// after a compaction (Anthropic models). Off by default.
+    pub drop_kept_thinking: Option<bool>,
     pub agent_callable: Option<bool>,
 }
 

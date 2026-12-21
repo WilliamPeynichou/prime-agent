@@ -457,13 +457,20 @@ pub async fn execute_compaction(
         "compact.digest_rendered",
         &serde_json::json!({ "digest": harness_digest.is_some() }),
     );
-    let entry = compaction_entry_for(
+    let mut entry = compaction_entry_for(
         &result,
         &details,
         options.custom_instructions,
         harness_digest,
         harness_state_fingerprint,
     );
+    // Recorded on the entry, so every rebuild of this session yields the same
+    // prompt prefix even when the setting changes later.
+    if options.settings.drop_kept_thinking {
+        if let Some(details) = entry.details.as_mut() {
+            details[crate::session::KEPT_THINKING_DROPPED] = serde_json::json!(true);
+        }
+    }
     // TS `appendCompaction` persists the full record: `details`,
     // `fromHook`, `customInstructions`, `usage`, and the `harnessDigest`
     // snapshot ride on the durable row alongside the summary, boundary,

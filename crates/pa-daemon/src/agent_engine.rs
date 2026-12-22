@@ -448,6 +448,11 @@ pub struct AgentSessionEngine {
     /// run's duration, and [`SessionEngine::abort_auto_compaction`]
     /// aborts whatever run holds it.
     pub(crate) auto_compaction_abort: std::sync::Mutex<Option<std::sync::Arc<AbortController>>>,
+    /// The run stopped between two steps to be compacted: the turn loop
+    /// resumes it.
+    pub(crate) stopped_to_compact: std::sync::atomic::AtomicBool,
+    /// Steps left before a run may stop again to compact.
+    pub(crate) steps_before_compaction: std::sync::atomic::AtomicU32,
     /// The daemon model-allowlist refusal telemetry (`model refused`),
     /// shared with the RLM children host so every enforcement seam in
     /// this worker emits through one lazily-built client.

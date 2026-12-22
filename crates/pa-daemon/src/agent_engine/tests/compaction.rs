@@ -1205,3 +1205,110 @@ fn compact_session_command_emits_the_result_on_success() {
     assert_eq!(rows.len(), 1, "the /compact echo only: {rows:?}");
     assert_eq!(rows[0]["customType"], "session_slash_command");
 }
+
+/// One step of a run: a call to a tool that does not exist, so that the run goes on with its error.
+fn tool_step(id: &str) -> Value {
+    serde_json::json!({ "content": [
+        { "type": "toolCall", "name": "no_such_tool", "id": id, "arguments": {} }
+    ] })
+}
+
+/// Runs one prompt that crosses the threshold at its first step, and returns the events.
+fn long_run(responses: &Value) -> Vec<EngineEvent> {
+    let (probe, _probe_dir) = faux_engine_with_settings(
+        &serde_json::json!({ "responses": [{"text": "seed reply"}] }),
+        1,
+    );
+    let mut seed: Vec<EngineEvent> = Vec::new();
+    admit(&probe, "seed turn".to_string(), &mut seed);
+    let baseline = seed
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::AssistantMessage(message) => message["usage"]["totalTokens"].as_u64(),
+            _ => None,
+        })
+        .expect("probe turn produced usage");
+    drop(probe);
+
+    // ~12k tokens of prompt, for a threshold ~6k above the baseline.
+    let (engine, _dir) = faux_engine_with_settings(
+        &serde_json::json!({ "responses": responses }),
+        128_000 - FAUX_REQUEST_BUDGET - baseline - 6_000,
+    );
+    let engine = std::sync::Arc::new(engine);
+    engine.register_arc();
+    let mut events = Vec::new();
+    admit(&engine, "x".repeat(48_000), &mut events);
+    events
+}
+
+fn reply_index(events: &[EngineEvent], reply: &str) -> usize {
+    events
+        .iter()
+        .position(|event| {
+            matches!(event, EngineEvent::AssistantMessage(message) if message.to_string().contains(reply))
+        })
+        .unwrap_or_else(|| panic!("the run never said {reply:?}: {:?}", assistant_texts(events)))
+}
+
+fn compaction_starts(events: &[EngineEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, EngineEvent::CompactionStart { .. }))
+        .count()
+}
+
+/// A run can last for hours: its context is compacted between two steps, and the run goes on.
+#[test]
+fn a_long_run_compacts_between_two_steps_and_goes_on() {
+    let _faux = FAUX_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let events = long_run(&serde_json::json!([
+        tool_step("1"),
+        {"text": "the summary"},
+        tool_step("2"),
+        {"text": "last reply"},
+    ]));
+    let reply = reply_index(&events, "last reply");
+    let compacted = events
+        .iter()
+        .position(|event| matches!(event, EngineEvent::Compaction { event, .. } if event["result"]["summary"].to_string().contains("the summary")))
+        .expect("the run compacted");
+    assert!(compacted < reply, "the run compacted before its end");
+    assert_eq!(compaction_starts(&events), 1);
+    let ends = events
+        .iter()
+        .filter(|event| matches!(event, EngineEvent::Done(Ok(()))))
+        .count();
+    assert_eq!(ends, 1, "one prompt, one end");
+}
+
+/// A compaction that fails does not stop the run, and is not tried again at every step.
+#[test]
+fn a_long_run_survives_a_failed_compaction() {
+    let _faux = FAUX_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let refused =
+        serde_json::json!({"text": "", "stopReason": "error", "errorMessage": "400 bad request"});
+    let events = long_run(&serde_json::json!([
+        tool_step("1"),
+        refused,
+        tool_step("2"),
+        tool_step("3"),
+        {"text": "last reply"},
+        {"text": "the summary"},
+    ]));
+    let reply = reply_index(&events, "last reply");
+    assert_eq!(
+        compaction_starts(&events[..reply]),
+        1,
+        "one try during the run"
+    );
+    assert_eq!(
+        compaction_starts(&events),
+        2,
+        "and one at its end, as always"
+    );
+}

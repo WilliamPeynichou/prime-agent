@@ -624,6 +624,7 @@ async fn build_headless_engine_with(
             on_background_work_settled: None,
             queued_goal_context_purge: None,
             queued_steering_probe: None,
+            compaction_probe: None,
             image_model_router: Some(image_model_router),
         },
     )
@@ -1669,6 +1670,7 @@ async fn build_faux_engine_with(
             on_background_work_settled: None,
             queued_goal_context_purge: None,
             queued_steering_probe: None,
+            compaction_probe: None,
             image_model_router: None,
         },
     )

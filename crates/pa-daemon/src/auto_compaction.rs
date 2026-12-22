@@ -5,6 +5,8 @@
 //! TS fires the check at two boundaries: after every settled turn
 //! (`agent_end`) and before the next admitted prompt
 //! (`_runPreTurnCompaction`, `beforeModelSelection` for queued prompts).
+//! This engine also checks between two steps of a run
+//! ([`AgentSessionEngine::compaction_probe`]).
 //! The check itself is the pa-core decision ([`AgentSession::
 //! auto_compaction_due`]: the live context against the effective
 //! threshold);
@@ -14,6 +16,8 @@
 //! (the `Compaction` event carries the durable entry like `/compact`), and
 //! the outcome shapes: the client-facing result on success, the TS skip /
 //! failure messages with their severities otherwise.
+
+use std::sync::atomic::Ordering::SeqCst;
 
 use pa_agent::abort::AbortController;
 use serde_json::Value;
@@ -36,7 +40,56 @@ pub(crate) enum AutoCompactionRun {
     Cancelled,
 }
 
+/// Steps a run goes on for after a compaction, before it may stop for
+/// another one: a compaction that fails or frees too little must not come
+/// back at every step.
+const STEPS_BETWEEN_COMPACTIONS: u32 = 10;
+
 impl AgentSessionEngine {
+    /// The probe of the agent loop. An engine without a registered arc
+    /// wires nothing, like the in-run autonomous hook.
+    pub(crate) fn compaction_probe(
+        &self,
+    ) -> Option<pa_core::session_engine::engine::CompactionProbe> {
+        let weak = self
+            .self_weak
+            .lock()
+            .expect("engine self weak lock")
+            .clone()?;
+        Some(std::sync::Arc::new(move || {
+            let weak = weak.clone();
+            Box::pin(async move {
+                match weak.upgrade() {
+                    Some(engine) => engine.stop_to_compact().await,
+                    None => false,
+                }
+            })
+        }))
+    }
+
+    /// Asked between two steps of a run. A run can last for hours: waiting
+    /// for its end let the context grow to six times the threshold.
+    async fn stop_to_compact(&self) -> bool {
+        let waits = self
+            .steps_before_compaction
+            .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+        if waits.is_ok() {
+            return false;
+        }
+        let Some(engine) = self.session.lock().await.clone() else {
+            return false;
+        };
+        let Ok(model) = self.session_model() else {
+            return false;
+        };
+        let model = self
+            .armed_image_route()
+            .map_or(model, |route| route.target.model);
+        let due = engine.session.auto_compaction_due(&model).await;
+        self.stopped_to_compact.store(due, SeqCst);
+        due
+    }
+
     /// The TS `_checkCompaction` threshold arm at a turn boundary: check
     /// the live context against the reserve headroom and, when it crossed,
     /// run one compaction with the `threshold` event pair. The worker
@@ -148,6 +201,8 @@ impl AgentSessionEngine {
                 }
             }),
         );
+        self.steps_before_compaction
+            .store(STEPS_BETWEEN_COMPACTIONS, SeqCst);
         match &outcome {
             Ok(Ok(CompactOutcome::Ran(run))) => {
                 // The post-compaction kernel notice goes out before the

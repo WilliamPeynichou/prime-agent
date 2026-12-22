@@ -218,6 +218,8 @@ impl AgentSessionEngine {
             faux_model: std::sync::OnceLock::new(),
             overflow_recovery: std::sync::Mutex::new(OverflowRecovery::default()),
             auto_compaction_abort: std::sync::Mutex::new(None),
+            stopped_to_compact: std::sync::atomic::AtomicBool::new(false),
+            steps_before_compaction: std::sync::atomic::AtomicU32::new(0),
             compaction_summary_sink: std::sync::Mutex::new(None),
             model_refusal_telemetry,
         })
@@ -1157,6 +1159,7 @@ impl AgentSessionEngine {
             // the stop hooks (a queued steer cuts the run at the next
             // turn boundary; the runner delivers it as the next turn).
             queued_steering_probe: self.config.queued_steering_probe.clone(),
+            compaction_probe: self.compaction_probe(),
             // TS `sdk.ts` seeds the Agent's queue modes from the settings
             // manager; the worker create reads the same settings (the
             // engine-level queues drain per the mode at the loop

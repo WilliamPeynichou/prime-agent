@@ -1,6 +1,8 @@
 //! The turn loop (moved with its concern): the queue-mode mapping, the
 //! turn runner over the admission/boundary/once machinery, and the
 //! session-agent constructor.
+use std::sync::atomic::Ordering::SeqCst;
+
 use super::{
     AgentSessionEngine, AutoCompactionRun, BoundaryRun, EngineEvent, GoalBoundary, Model,
     OverflowArmRun, TurnAdmission, TurnPrompt, TurnResult,
@@ -34,7 +36,7 @@ impl AgentSessionEngine {
         // turn runs text-only (the TS driver regenerates from the loop
         // state, never re-sending attachments).
         let prompt = first;
-        let mut overflow_retry = false;
+        let mut resume = false;
         // Whether a loop-boundary frame already passed in this runner item
         // (a `turn_end` of an inner turn or an `agent_end` of an earlier
         // run): the worker's run-opening frames are the item's first run's
@@ -63,18 +65,20 @@ impl AgentSessionEngine {
             if self.run_auto_compaction(emit) == AutoCompactionRun::Cancelled {
                 return;
             }
-            // The overflow compact-and-retry re-issues the loop without a
-            // new user message; every other iteration runs a fresh prompt
+            // The overflow compact-and-retry and a run that stopped to be
+            // compacted re-issue the loop without a new user message;
+            // every other iteration runs a fresh prompt
             // (autonomous continuations are real user rows).
             // `mem::take` clears the retry slot as it reads it (the
             // slot's cleared value is never read back on the loop's
             // exits, so a plain clear would be a dead store).
-            let admission = if std::mem::take(&mut overflow_retry) {
+            let admission = if std::mem::take(&mut resume) {
                 TurnAdmission::Continue
             } else {
                 TurnAdmission::FreshPrompt
             };
             let turn = self.run_model_turn(admission, &prompt, &boundary_passed, aborted, emit);
+            let stopped_to_compact = self.stopped_to_compact.swap(false, SeqCst);
             match turn {
                 TurnResult::Message(_assistant) => {
                     // A settled non-error turn resets the overflow
@@ -100,6 +104,11 @@ impl AgentSessionEngine {
                         };
                         self.runtime.block_on(self.resume_quota_park(wake_probe));
                     }
+                    // The top of the loop compacts, then the run goes on.
+                    if stopped_to_compact && !aborted() {
+                        resume = true;
+                        continue;
+                    }
                 }
                 // An aborted turn never services boundary requests (TS
                 // `_checkCompaction` abort arm): drop any pending ones so
@@ -119,7 +128,7 @@ impl AgentSessionEngine {
                     });
                     match arm {
                         OverflowArmRun::RetryTurn => {
-                            overflow_retry = true;
+                            resume = true;
                             continue;
                         }
                         OverflowArmRun::NotApplicable | OverflowArmRun::Finished => {}

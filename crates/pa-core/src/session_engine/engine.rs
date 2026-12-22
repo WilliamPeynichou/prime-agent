@@ -19,6 +19,32 @@ use pa_telemetry::base_properties;
 
 use super::{AgentSession, PromptOptions, PromptOutcome};
 
+/// Whether the context grew too large for another step.
+pub type CompactionProbe =
+    std::sync::Arc<dyn Fn() -> pa_agent::BoxFut<'static, bool> + Send + Sync>;
+
+fn stop_after_turn(
+    steering: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    compaction: Option<CompactionProbe>,
+) -> Option<pa_agent::agent_loop::ShouldStopAfterTurnFn> {
+    if steering.is_none() && compaction.is_none() {
+        return None;
+    }
+    Some(std::sync::Arc::new(move |step| {
+        let (steering, compaction) = (steering.clone(), compaction.clone());
+        Box::pin(async move {
+            if steering.is_some_and(|probe| probe()) {
+                return Ok(true);
+            }
+            match compaction {
+                // Without tool results the run is over: its settle compacts.
+                Some(probe) if !step.tool_results.is_empty() => Ok(probe().await),
+                _ => Ok(false),
+            }
+        })
+    }))
+}
+
 /// Everything needed to assemble a session.
 #[derive(Default)]
 pub struct SessionEngineConfig {
@@ -80,6 +106,9 @@ pub struct SessionEngineConfig {
     /// input (TS agent-session.ts's `_steeringStopPending`; the follow-up
     /// lane never stops the run — `when_run_idle` waits for the settle).
     pub queued_steering_probe: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Asked between two steps of a run: `true` stops it there, for the
+    /// embedding to compact its context and resume it.
+    pub compaction_probe: Option<CompactionProbe>,
     /// The session's queue delivery modes (TS `sdk.ts` passes
     /// `settingsManager.getSteeringMode()`/`getFollowUpMode()` into the
     /// Agent): the agent's steering/follow-up queues drain per the mode
@@ -649,14 +678,10 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
         // TS `_steeringStopPending`: both the after-turn and the
         // before-turn hooks consult the same probe (a queued steer stops
         // the run at the boundary; the pump delivers it next).
-        should_stop_after_turn: config.queued_steering_probe.take().map(|probe| {
-            let probe: pa_agent::agent_loop::ShouldStopAfterTurnFn =
-                std::sync::Arc::new(move |_context| {
-                    let probe = std::sync::Arc::clone(&probe);
-                    Box::pin(async move { Ok(probe()) })
-                });
-            probe
-        }),
+        should_stop_after_turn: stop_after_turn(
+            config.queued_steering_probe.take(),
+            config.compaction_probe.take(),
+        ),
         should_stop_before_turn: config.queued_steering_probe.clone(),
         // TS `sdk.ts`: the Agent's steering/follow-up queues drain per
         // the session's configured modes (default "one-at-a-time").

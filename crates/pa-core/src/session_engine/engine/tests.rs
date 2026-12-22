@@ -57,6 +57,7 @@ async fn engine_runs_tool_loop_and_persists() {
     let engine = create_session(SessionEngineConfig {
         cron_store: None,
         queued_steering_probe: None,
+        compaction_probe: None,
         image_model_router: None,
         steering_mode: None,
         follow_up_mode: None,
@@ -156,6 +157,7 @@ async fn spawned_child_prompt_stamps_its_depth() {
     let engine = create_session(SessionEngineConfig {
         cron_store: None,
         queued_steering_probe: None,
+        compaction_probe: None,
         image_model_router: None,
         steering_mode: None,
         follow_up_mode: None,
@@ -222,6 +224,7 @@ async fn oauth_creds_unlock_generic_mcp_gating_in_new_sessions() {
         SessionEngineConfig {
             cron_store: None,
             queued_steering_probe: None,
+            compaction_probe: None,
             image_model_router: None,
             steering_mode: None,
             follow_up_mode: None,

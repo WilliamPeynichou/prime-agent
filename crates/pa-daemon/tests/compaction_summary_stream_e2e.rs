@@ -81,6 +81,12 @@ struct CompactionMock {
 
 impl CompactionMock {
     fn start() -> CompactionMock {
+        Self::start_with(false)
+    }
+
+    /// `long_run`: the first answer calls a tool and already crosses the
+    /// threshold, so the run needs a second one.
+    fn start_with(long_run: bool) -> CompactionMock {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
         let port = listener.local_addr().expect("mock addr").port();
@@ -90,7 +96,7 @@ impl CompactionMock {
                 let Ok(stream) = stream else { continue };
                 let requests = Arc::clone(&requests_for_thread);
                 std::thread::spawn(move || {
-                    let _ = serve(stream, &requests);
+                    let _ = serve(stream, &requests, long_run);
                 });
             }
         });
@@ -158,7 +164,11 @@ fn is_summarizer_request(body: &Value) -> bool {
     })
 }
 
-fn serve(mut stream: TcpStream, requests: &Arc<Mutex<Vec<Value>>>) -> std::io::Result<()> {
+fn serve(
+    mut stream: TcpStream,
+    requests: &Arc<Mutex<Vec<Value>>>,
+    long_run: bool,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut head = String::new();
     loop {
@@ -206,6 +216,18 @@ fn serve(mut stream: TcpStream, requests: &Arc<Mutex<Vec<Value>>>) -> std::io::R
             "data: {}\n\n",
             chunk(&json!({}), Some("stop"), &small_usage())
         );
+        payload.push_str("data: [DONE]\n\n");
+    } else if long_run && index == 0 {
+        let call = json!({"role": "assistant", "tool_calls": [{
+            "index": 0, "id": "call_1", "type": "function",
+            "function": {"name": "no_such_tool", "arguments": "{}"},
+        }]});
+        for data in [
+            chunk(&call, None, &Value::Null),
+            chunk(&json!({}), Some("tool_calls"), &crossing_usage()),
+        ] {
+            let _ = write!(payload, "data: {data}\n\n");
+        }
         payload.push_str("data: [DONE]\n\n");
     } else {
         // Turn 2 (the crossing turn) reports the over-threshold usage;
@@ -378,19 +400,20 @@ impl Client {
     }
 }
 
-/// A threshold auto-compaction at the worker streams its summarizer
-/// deltas to the attached clients: the `compaction_summary_delta` frames
-/// arrive in generation order between the owning `compaction_start` and
-/// the settling `compaction_end`, concatenate to the summary the settled
-/// end carries, and never persist to the session file (the streamed block
-/// is ephemeral; the durable row is the end's entry).
-#[test]
-fn threshold_compaction_streams_summary_deltas_to_attached_clients() {
+/// One client attached to a session of a real supervisor, against `mock`.
+struct Session {
+    _supervisor: Supervisor,
+    dir: tempfile::TempDir,
+    session_dir: std::path::PathBuf,
+    client: Client,
+    session_id: String,
+}
+
+fn open_session(mock: &CompactionMock) -> Session {
     let dir = tempfile::tempdir().expect("temp dir");
     let agent_dir = dir.path().join("agent");
     let session_dir = agent_dir.join("sessions");
     std::fs::create_dir_all(&session_dir).expect("session dir");
-    let mock = CompactionMock::start();
     std::fs::write(
         agent_dir.join("models.json"),
         json!({
@@ -426,7 +449,7 @@ fn threshold_compaction_streams_summary_deltas_to_attached_clients() {
     )
     .expect("write settings.json");
     let socket = dir.path().join("daemon.sock");
-    let _supervisor = spawn_supervisor(&socket, &agent_dir);
+    let supervisor = spawn_supervisor(&socket, &agent_dir);
     let mut client = Client::connect(&socket);
 
     client.send_command(
@@ -456,6 +479,31 @@ fn threshold_compaction_streams_summary_deltas_to_attached_clients() {
     );
     let attached = client.read_response("a1");
     assert_eq!(attached["success"], true, "attach failed: {attached}");
+    Session {
+        _supervisor: supervisor,
+        dir,
+        session_dir,
+        client,
+        session_id,
+    }
+}
+
+/// A threshold auto-compaction at the worker streams its summarizer
+/// deltas to the attached clients: the `compaction_summary_delta` frames
+/// arrive in generation order between the owning `compaction_start` and
+/// the settling `compaction_end`, concatenate to the summary the settled
+/// end carries, and never persist to the session file (the streamed block
+/// is ephemeral; the durable row is the end's entry).
+#[test]
+fn threshold_compaction_streams_summary_deltas_to_attached_clients() {
+    let mock = CompactionMock::start();
+    let Session {
+        _supervisor,
+        dir: _dir,
+        session_dir,
+        mut client,
+        session_id,
+    } = open_session(&mock);
 
     // Seed turn (small usage): the compaction threshold stays silent.
     client.send_command(
@@ -569,4 +617,50 @@ fn threshold_compaction_streams_summary_deltas_to_attached_clients() {
         persisted.contains(FULL_SUMMARY),
         "the durable compaction entry carries the summary"
     );
+}
+
+/// A long run stops between two steps to be compacted. For the clients it
+/// is one answer: the completion barrier holds until the last step.
+#[test]
+fn a_run_that_compacts_between_two_steps_is_one_answer_for_the_clients() {
+    let mock = CompactionMock::start_with(true);
+    let mut session = open_session(&mock);
+    let client = &mut session.client;
+    let message = format!("long run {}", "x".repeat(4_000));
+    client.send_command(
+        "p1",
+        &json!({"type": "prompt", "activeSessionId": session.session_id, "message": message}),
+    );
+    let accepted = client.read_response("p1");
+    assert_eq!(accepted["success"], true, "prompt failed: {accepted}");
+    client.send_command(
+        "w1",
+        &json!({"type": "wait_for_headless_completion", "activeSessionId": session.session_id}),
+    );
+    let settled = client.read_response("w1");
+    assert_eq!(settled["success"], true, "barrier failed: {settled}");
+
+    let position = |wanted: &dyn Fn(&Value) -> bool| {
+        client
+            .events
+            .iter()
+            .position(wanted)
+            .unwrap_or_else(|| panic!("missing event: {:#?}", client.events))
+    };
+    let compacted = position(&|event| event["type"] == "compaction_end");
+    assert!(client.events[compacted]["result"].is_object());
+    let answered = position(&|event| {
+        event["type"] == "message_end" && event["message"].to_string().contains("parity reply")
+    });
+    assert!(compacted < answered, "the run went on after its compaction");
+    // The background review a compaction schedules may add its own request.
+    let kinds: Vec<bool> = mock
+        .requests
+        .lock()
+        .expect("mock lock")
+        .iter()
+        .take(3)
+        .map(is_summarizer_request)
+        .collect();
+    assert_eq!(kinds, [false, true, false], "a step, a summary, a step");
 }

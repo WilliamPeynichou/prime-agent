@@ -225,7 +225,7 @@ pub(crate) fn get_cache_control(
     (retention, Some(CacheControl { ttl }))
 }
 
-/// Fable/Mythos models — and Claude Opus 5.5 — think every turn and reject an
+/// Fable/Mythos models — and Claude Opus 5.5 and 5.6 — think every turn and reject an
 /// explicit `thinking: {type: "disabled"}` (and any sampling params) with a
 /// 400.
 pub(crate) fn is_always_on_adaptive_thinking_model(model_id: &str) -> bool {
@@ -234,6 +234,8 @@ pub(crate) fn is_always_on_adaptive_thinking_model(model_id: &str) -> bool {
         || model_id.contains("mythos-preview")
         || model_id.contains("opus-5-5")
         || model_id.contains("opus-5.5")
+        || model_id.contains("opus-5-6")
+        || model_id.contains("opus-5.6")
 }
 
 /// Check if a model supports adaptive thinking (Opus 4.6+, Sonnet 4.6+).
@@ -577,6 +579,10 @@ mod always_on_adaptive_thinking_tests {
         assert!(is_always_on_adaptive_thinking_model("claude-opus-5-5"));
         assert!(is_always_on_adaptive_thinking_model(
             "anthropic/claude-opus-5.5"
+        ));
+        assert!(is_always_on_adaptive_thinking_model("claude-opus-5-6"));
+        assert!(is_always_on_adaptive_thinking_model(
+            "anthropic/claude-opus-5.6"
         ));
     }
 

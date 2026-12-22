@@ -63,6 +63,8 @@ pub fn supports_always_on_adaptive_thinking(model_id: &str, model_name: Option<&
                 || s.contains("opus-5.5")
                 || s.contains("opus-5-6")
                 || s.contains("opus-5.6")
+                || s.contains("sonnet-5-6")
+                || s.contains("sonnet-5.6")
         })
 }
 

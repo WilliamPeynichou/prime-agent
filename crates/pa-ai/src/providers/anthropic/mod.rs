@@ -225,7 +225,7 @@ pub(crate) fn get_cache_control(
     (retention, Some(CacheControl { ttl }))
 }
 
-/// Fable/Mythos models — and Claude Opus 5.5 and 5.6 — think every turn and reject an
+/// Fable/Mythos models — and Claude Opus 5.5, Opus 5.6 and Sonnet 5.6 — think every turn and reject an
 /// explicit `thinking: {type: "disabled"}` (and any sampling params) with a
 /// 400.
 pub(crate) fn is_always_on_adaptive_thinking_model(model_id: &str) -> bool {
@@ -236,6 +236,20 @@ pub(crate) fn is_always_on_adaptive_thinking_model(model_id: &str) -> bool {
         || model_id.contains("opus-5.5")
         || model_id.contains("opus-5-6")
         || model_id.contains("opus-5.6")
+        || model_id.contains("sonnet-5-6")
+        || model_id.contains("sonnet-5.6")
+}
+
+/// The `thinking.type` that turns thinking off, or `None` when the model always thinks.
+/// Sonnet 5.5 answers `disabled` with a 400 that asks for `between_tools`.
+pub(crate) fn thinking_off_type(model_id: &str) -> Option<&'static str> {
+    if is_always_on_adaptive_thinking_model(model_id) {
+        None
+    } else if model_id.contains("sonnet-5-5") || model_id.contains("sonnet-5.5") {
+        Some("between_tools")
+    } else {
+        Some("disabled")
+    }
 }
 
 /// Check if a model supports adaptive thinking (Opus 4.6+, Sonnet 4.6+).
@@ -570,7 +584,23 @@ impl Provider for AnthropicMessagesProvider {
 
 #[cfg(test)]
 mod always_on_adaptive_thinking_tests {
-    use super::is_always_on_adaptive_thinking_model;
+    use super::{is_always_on_adaptive_thinking_model, thinking_off_type};
+
+    #[test]
+    fn each_model_gets_the_thinking_off_value_it_accepts() {
+        assert_eq!(thinking_off_type("claude-opus-5-6"), None);
+        assert_eq!(thinking_off_type("claude-sonnet-5-6"), None);
+        assert_eq!(
+            thinking_off_type("claude-sonnet-5-5"),
+            Some("between_tools")
+        );
+        assert_eq!(
+            thinking_off_type("anthropic/claude-sonnet-5.5"),
+            Some("between_tools")
+        );
+        assert_eq!(thinking_off_type("claude-sonnet-5"), Some("disabled"));
+        assert_eq!(thinking_off_type("claude-haiku-4-5"), Some("disabled"));
+    }
 
     #[test]
     fn always_on_models_reject_thinking_disabled_and_sampling_params() {

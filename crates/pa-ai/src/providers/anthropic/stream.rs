@@ -17,8 +17,8 @@ use crate::models::{calculate_cost, CostOverrides};
 use crate::providers::anthropic::convert::map_stop_reason;
 use crate::providers::anthropic::params::build_params;
 use crate::providers::anthropic::{
-    build_request_headers, from_claude_code_name, get_cache_control,
-    should_use_fine_grained_tool_streaming_beta, AnthropicOptions,
+    build_request_headers, from_claude_code_name, get_cache_control, refuses_cache_ttl,
+    remember_hour_cache_refusal, should_use_fine_grained_tool_streaming_beta, AnthropicOptions,
 };
 use crate::types::{
     done_reason, error_reason, AssistantContent, AssistantMessage, Context, Model, StopReason,
@@ -215,7 +215,52 @@ async fn run_stream(
         base_options.session_id.as_deref(),
     );
 
-    let (_retention, cache_control) = get_cache_control(model, base_options.cache_retention);
+    let (_retention, mut cache_control) = get_cache_control(model, base_options.cache_retention);
+    let mut response: HttpResponse = loop {
+        let mut params = build_params(model, context, is_oauth, options, cache_control.as_ref());
+        if let Some(on_payload) = &base_options.on_payload {
+            if let Some(next) = on_payload(params.clone(), model) {
+                params = next;
+            }
+        }
+        let mut response = send(RequestOptions {
+            method: reqwest::Method::POST,
+            url: format!("{}/v1/messages", model.base_url.trim_end_matches('/')),
+            headers: headers.clone(),
+            body: Some(params.to_string()),
+            signal: base_options.signal.clone(),
+            timeout_ms: base_options.timeout_ms,
+            connection: crate::utils_inner::stream_failure::ConnectionErrorProfile::Sdk,
+            transport: crate::utils_inner::http::Transport::Http1,
+        })
+        .await?;
+
+        if let Some(on_response) = &base_options.on_response {
+            on_response(
+                crate::types::ProviderResponse {
+                    status: response.status,
+                    // Collected into the ordered map: the hook payload can
+                    // serialize, and the HTTP header arrival order is not a
+                    // stable serialization order.
+                    headers: response.headers.clone().into_iter().collect(),
+                },
+                model,
+            );
+        }
+        if response.status < 400 {
+            break response;
+        }
+        let body = response.read_all_text().await.unwrap_or_default();
+        if !refuses_cache_ttl(response.status, &body, cache_control.as_ref()) {
+            return Err(ProviderError::from_http_status_body(
+                response.status,
+                &body,
+                response.headers.clone(),
+            ));
+        }
+        remember_hour_cache_refusal(model);
+        cache_control = get_cache_control(model, base_options.cache_retention).1;
+    };
     let uses_anthropic_cache_pricing = has_standard_anthropic_cache_pricing(model);
     let mut cache_write_cost: Option<f64> = match (&cache_control, uses_anthropic_cache_pricing) {
         (Some(cache_control), true) => Some(get_anthropic_cache_write_cost(
@@ -226,52 +271,11 @@ async fn run_stream(
         _ => None,
     };
 
-    let mut params = build_params(model, context, is_oauth, options, cache_control.as_ref());
-    if let Some(on_payload) = &base_options.on_payload {
-        if let Some(next) = on_payload(params.clone(), model) {
-            params = next;
-        }
-    }
-
-    let url = format!("{}/v1/messages", model.base_url.trim_end_matches('/'));
-    let mut response: HttpResponse = send(RequestOptions {
-        method: reqwest::Method::POST,
-        url,
-        headers,
-        body: Some(params.to_string()),
-        signal: base_options.signal.clone(),
-        timeout_ms: base_options.timeout_ms,
-        connection: crate::utils_inner::stream_failure::ConnectionErrorProfile::Sdk,
-        transport: crate::utils_inner::http::Transport::Http1,
-    })
-    .await?;
-
-    if let Some(on_response) = &base_options.on_response {
-        on_response(
-            crate::types::ProviderResponse {
-                status: response.status,
-                // Collected into the ordered map: the hook payload can
-                // serialize, and the HTTP header arrival order is not a
-                // stable serialization order.
-                headers: response.headers.clone().into_iter().collect(),
-            },
-            model,
-        );
-    }
     let request_id = response
         .headers
         .get("request-id")
         .or_else(|| response.headers.get("x-request-id"))
         .cloned();
-
-    if response.status >= 400 {
-        let body = response.read_all_text().await.unwrap_or_default();
-        return Err(ProviderError::from_http_status_body(
-            response.status,
-            &body,
-            response.headers.clone(),
-        ));
-    }
 
     writer.push(AssistantMessageEvent::Start {
         partial: output.clone(),

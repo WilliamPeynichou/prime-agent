@@ -4,12 +4,11 @@
 //! wiring the session build installs (moved with its concern).
 use super::{
     execute_session_command, json_round_trip, map_thinking_level,
-    register_agent_message_host_handlers, register_agent_observe_host_handlers,
-    switchable_stream_fn, AgentEngineConfig, AgentSessionEngine, Arc, CoreSessionEngine,
-    EngineModelSelection, HostRequestHandlers, LinkAgentMessageController,
-    LinkAgentObserveController, Model, OverflowRecovery, ProducerUsageSink, ProviderTarget,
-    QuotaParkState, SessionCommandExecution, SessionCommandParams, SessionEngineConfig,
-    SupervisorChildSessions, Value,
+    register_agent_message_host_handlers, register_agent_observe_host_handlers, session_stream_fn,
+    AgentEngineConfig, AgentSessionEngine, Arc, CoreSessionEngine, EngineModelSelection,
+    HostRequestHandlers, LinkAgentMessageController, LinkAgentObserveController, Model,
+    OverflowRecovery, ProducerUsageSink, ProviderTarget, QuotaParkState, SessionCommandExecution,
+    SessionCommandParams, SessionEngineConfig, SupervisorChildSessions, Value,
 };
 
 /// The harness-owned instruction the engine floor appends to a bare
@@ -1023,7 +1022,9 @@ impl AgentSessionEngine {
         // The session's stream reads its target from the engine's live slot:
         // `set_model` swaps the slot so the built session follows without a
         // rebuild.
-        let stream_fn = switchable_stream_fn(std::sync::Arc::clone(&self.provider_target));
+        let main_session = self.rlm_depth.load(std::sync::atomic::Ordering::Relaxed) == 0;
+        let stream_fn =
+            session_stream_fn(std::sync::Arc::clone(&self.provider_target), main_session);
         {
             let (api_key, headers) = self.resolve_request_key_and_headers(model);
             let mut target = self.provider_target.write().expect("provider target lock");

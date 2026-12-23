@@ -107,6 +107,23 @@ pub struct ProviderTarget {
 /// Panics at stream time if the provider target lock is poisoned, or if the
 /// target slot was never set before the first stream.
 pub fn switchable_stream_fn(target: Arc<std::sync::RwLock<Option<ProviderTarget>>>) -> StreamFn {
+    session_stream_fn(target, false)
+}
+
+/// [`switchable_stream_fn`] for a live session. A `main_session` waits for a
+/// person between two turns, often for more than five minutes, and the whole
+/// conversation was then written to the prompt cache again. On Anthropic it
+/// keeps its cache for one hour: new tokens cost 2x instead of 1.25x, much
+/// less than a long conversation written again after each pause. Subagents
+/// run without such pauses and keep the default.
+///
+/// # Panics
+///
+/// Same as [`switchable_stream_fn`].
+pub fn session_stream_fn(
+    target: Arc<std::sync::RwLock<Option<ProviderTarget>>>,
+    main_session: bool,
+) -> StreamFn {
     Arc::new(
         move |_requested: AgentModel, context: LlmContext, options: StreamRequestOptions| {
             let ProviderTarget {
@@ -119,8 +136,18 @@ pub fn switchable_stream_fn(target: Arc<std::sync::RwLock<Option<ProviderTarget>
                 .expect("provider target lock")
                 .clone()
                 .expect("provider target set before the first stream");
+            let cache_retention = (main_session && model.provider == "anthropic")
+                .then_some(pa_types::ai::CacheRetention::Long);
             Box::pin(async move {
-                stream_once(&model, api_key, service_tier, headers, context, options)
+                stream_once(
+                    &model,
+                    api_key,
+                    service_tier,
+                    headers,
+                    cache_retention,
+                    context,
+                    options,
+                )
             })
         },
     )
@@ -142,6 +169,7 @@ pub fn stream_once(
     api_key: Option<String>,
     service_tier: Option<pa_types::ai::ServiceTier>,
     headers: Option<std::collections::BTreeMap<String, String>>,
+    cache_retention: Option<pa_types::ai::CacheRetention>,
     context: LlmContext,
     options: StreamRequestOptions,
 ) -> anyhow::Result<Box<dyn ModelStream>> {
@@ -171,7 +199,7 @@ pub fn stream_once(
             api_key,
             transport: None,
             service_tier,
-            cache_retention: None,
+            cache_retention,
             session_id: options.session_id.clone(),
             // The loop-level request hooks (TS `onPayload`/`onResponse`
             // riding `SimpleStreamOptions` into the provider client) cross

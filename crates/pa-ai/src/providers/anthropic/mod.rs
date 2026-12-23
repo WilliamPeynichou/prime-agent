@@ -6,6 +6,9 @@
 //! [`stream`]. OAuth/Claude-Code header modes, beta headers, and adaptive vs
 //! budget-based thinking selection live here.
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use serde_json::{json, Map, Value};
 
 use crate::env_api_keys::get_env_api_key;
@@ -183,6 +186,24 @@ pub(crate) fn resolve_cache_retention(cache_retention: Option<CacheRetention>) -
     CacheRetention::Short
 }
 
+/// Addresses that refused the one-hour cache: they get the default duration.
+static HOUR_CACHE_REFUSED_BY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn hour_cache_refused_by() -> MutexGuard<'static, BTreeSet<String>> {
+    HOUR_CACHE_REFUSED_BY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn remember_hour_cache_refusal(model: &Model) {
+    hour_cache_refused_by().insert(model.base_url.clone());
+}
+
+/// Whether an error answer refuses the duration asked for the cache.
+pub(crate) fn refuses_cache_ttl(status: u16, body: &str, asked: Option<&CacheControl>) -> bool {
+    status == 400 && asked.is_some_and(|control| control.ttl.is_some()) && body.contains("ttl")
+}
+
 /// `cache_control` payload derived from the retention preference.
 pub struct CacheControl {
     pub ttl: Option<&'static str>,
@@ -217,6 +238,7 @@ pub(crate) fn get_cache_control(
     }
     let ttl = if retention == CacheRetention::Long
         && get_anthropic_compat(model).supports_long_cache_retention
+        && !hour_cache_refused_by().contains(&model.base_url)
     {
         Some("1h")
     } else {

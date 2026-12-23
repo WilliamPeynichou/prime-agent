@@ -1195,6 +1195,20 @@ def _record_journal(pid: int, active: bool) -> bool:
     return True
 
 
+def running_commands(names: dict[int, str]) -> list[str]:
+    """One line per command that still runs, oldest first. `names`: the variable of each handle, by id."""
+    with _live_lock:
+        handles = sorted(_live_handles, key=lambda handle: handle._started)
+    lines = []
+    for handle in handles:
+        if handle._reaped:
+            continue
+        command = " ".join(handle.command.split())
+        shown = command if len(command) <= 200 else f"{command[:200]}..."
+        lines.append(f"{names.get(id(handle), 'no variable')} (pid {handle._pid}): {shown}")
+    return lines
+
+
 def _kill_live_handles() -> None:
     with _live_lock:
         handles = list(_live_handles)

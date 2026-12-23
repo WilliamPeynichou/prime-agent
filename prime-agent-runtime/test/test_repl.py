@@ -1425,6 +1425,15 @@ class ReplTest(unittest.TestCase):
         self.assertNotIn("rlm", done["names"])
         self.assertEqual(done["names"], sorted(done["names"]))
 
+    @unittest.skipIf(os.name == "nt", "sleep is a POSIX command")
+    def test_list_names_tells_which_commands_still_run(self):
+        self.repl.execute("lr1", "from rlm.bash import bash\nlong = bash('sleep   30')\nshort = bash('true')\nshort._done.wait(10)")
+        self.repl.send({"type": "list_names", "id": "lr2"})
+        running = one(self.repl.until_done("lr2"), "done")["running"]
+        self.assertEqual(len(running), 1)
+        self.assertRegex(running[0], r"^long \(pid \d+\): sleep 30$")
+        self.repl.execute("lr3", "long.kill()")
+
     def test_mcp_status_without_servers(self):
         self.repl.send({"type": "mcp_status", "id": "ms1", "servers": []})
         done = one(self.repl.until_done("ms1"), "done")

@@ -58,6 +58,14 @@ pub trait CompactionKernelProbe: Send + Sync {
         &self,
         signal: Option<crate::kernel::cancellation::AbortSignal>,
     ) -> Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send + '_>>;
+    /// One line per background command that still runs. A command started
+    /// before the compaction is otherwise forgotten, or taken for finished.
+    fn running_commands(
+        &self,
+        _signal: Option<crate::kernel::cancellation::AbortSignal>,
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send + '_>> {
+        Box::pin(async { None })
+    }
 }
 
 /// The session-held probe: weak over the engine-owned provisioner. The
@@ -112,6 +120,17 @@ impl CompactionKernelProbe for EngineOwnedProbe {
             owned.list_namespace_names(signal).await
         })
     }
+
+    fn running_commands(
+        &self,
+        signal: Option<crate::kernel::cancellation::AbortSignal>,
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send + '_>> {
+        let owned = self.owned();
+        Box::pin(async move {
+            let owned = owned?;
+            owned.running_commands(signal).await
+        })
+    }
 }
 
 impl CompactionKernelProbe for crate::kernel::provisioner::IpythonKernelProvisioner {
@@ -129,6 +148,12 @@ impl CompactionKernelProbe for crate::kernel::provisioner::IpythonKernelProvisio
     ) -> Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send + '_>> {
         Box::pin(async move { IpythonKernelProvisioner::list_namespace_names(self, signal).await })
     }
+    fn running_commands(
+        &self,
+        signal: Option<crate::kernel::cancellation::AbortSignal>,
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<String>>> + Send + '_>> {
+        Box::pin(async move { IpythonKernelProvisioner::running_commands(self, signal).await })
+    }
 }
 
 fn now_millis() -> u64 {
@@ -138,6 +163,18 @@ fn now_millis() -> u64 {
         .unwrap_or_default()
 }
 
+/// The names as a list, cut after [`MAX_LISTED_NAMES`].
+pub(super) fn listed_names(names: &[String]) -> String {
+    if names.len() <= MAX_LISTED_NAMES {
+        return names.join(", ");
+    }
+    format!(
+        "{} \u{2026} and {} more (run dir() to list them)",
+        names[..MAX_LISTED_NAMES].join(", "),
+        names.len() - MAX_LISTED_NAMES
+    )
+}
+
 /// The notice text (TS `_syncKernelStateAfterCompaction`'s builder): the
 /// `[python-state]` header, the persistence statement, the pruning
 /// disclosure, and the live-names detail. `names` is `None` when the
@@ -145,16 +182,15 @@ fn now_millis() -> u64 {
 /// without the detail arm, TS `names === null`); `pruned` carries the
 /// names removed above the per-variable snapshot limit.
 #[must_use]
-pub fn notice_content(pruned: Option<&[String]>, names: Option<&[String]>) -> String {
+pub fn notice_content(
+    pruned: Option<&[String]>,
+    names: Option<&[String]>,
+    running: &[String],
+) -> String {
     let detail = match names {
         None => String::new(),
-        Some(names) if names.len() > MAX_LISTED_NAMES => format!(
-            " These names are still defined: {} \u{2026} and {} more (run dir() to list them).",
-            names[..MAX_LISTED_NAMES].join(", "),
-            names.len() - MAX_LISTED_NAMES
-        ),
         Some(names) if !names.is_empty() => {
-            format!(" These names are still defined: {}.", names.join(", "))
+            format!(" These names are still defined: {}.", listed_names(names))
         }
         Some(_) => " You have not defined any names yet.".to_string(),
     };
@@ -165,10 +201,18 @@ pub fn notice_content(pruned: Option<&[String]>, names: Option<&[String]>) -> St
         ),
         _ => String::new(),
     };
+    let running_detail = if running.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nCommands still running in the background, whatever the summary says:\n- {}",
+            running.join("\n- ")
+        )
+    };
     format!(
         "[python-state]
 
-Your Python kernel persisted through compaction; its remaining variables, imports, and helpers are still available.{pruned_detail}{detail}"
+Your Python kernel persisted through compaction; its remaining variables, imports, and helpers are still available.{pruned_detail}{detail}{running_detail}"
     )
 }
 
@@ -213,7 +257,11 @@ pub async fn capture_notice_content(probe: &dyn CompactionKernelProbe) -> Option
             signal.abort();
         })
     };
-    let names = probe.list_namespace_names(Some(signal)).await;
+    let names = probe.list_namespace_names(Some(signal.clone())).await;
+    let running = probe
+        .running_commands(Some(signal))
+        .await
+        .unwrap_or_default();
     timer.abort();
     super::compaction_trace::trace(
         "compact.kernel_listed",
@@ -224,7 +272,11 @@ pub async fn capture_notice_content(probe: &dyn CompactionKernelProbe) -> Option
     if names.is_none() && !probe.has_running_kernel() {
         return None;
     }
-    Some(notice_content(pruned.as_deref(), names.as_deref()))
+    Some(notice_content(
+        pruned.as_deref(),
+        names.as_deref(),
+        &running,
+    ))
 }
 
 /// Append the post-compaction notice everywhere it belongs (TS
@@ -341,12 +393,19 @@ mod tests {
         let names: Vec<String> = (0..MAX_LISTED_NAMES + 30)
             .map(|i| format!("n{i}"))
             .collect();
-        let content = notice_content(None, Some(&names));
+        let content = notice_content(None, Some(&names), &[]);
         assert!(content.contains("n119 \u{2026} and 30 more (run dir() to list them)."));
         assert!(!content.contains("n120"));
         // Exactly at the cap nothing is elided.
-        let at_cap = notice_content(None, Some(&names[..MAX_LISTED_NAMES]));
+        let at_cap = notice_content(None, Some(&names[..MAX_LISTED_NAMES]), &[]);
         assert!(at_cap.ends_with("n119."));
+    }
+
+    #[test]
+    fn notice_content_names_the_commands_that_still_run() {
+        let running = ["h_build (pid 42): cargo test".to_string()];
+        assert!(notice_content(None, Some(&["v".to_string()]), &running)
+            .ends_with("whatever the summary says:\n- h_build (pid 42): cargo test"));
     }
 
     #[test]
@@ -358,28 +417,29 @@ mod tests {
             notice_content(
                 Some(&["large_text".to_string()]),
                 Some(&["small_value".to_string()]),
+                &[],
             ),
             "[python-state]\n\nYour Python kernel persisted through compaction; its remaining variables, imports, and helpers are still available. Variables above the per-variable snapshot limit were removed: large_text. These names are still defined: small_value."
         );
         // An empty namespace spells the no-names arm.
         assert_eq!(
-            notice_content(None, Some(&[])),
+            notice_content(None, Some(&[]), &[]),
             "[python-state]\n\nYour Python kernel persisted through compaction; its remaining variables, imports, and helpers are still available. You have not defined any names yet."
         );
         // A failed listing on a still-running kernel lands the notice
         // without a detail arm (TS `names === null`).
         assert_eq!(
-            notice_content(Some(&["large_text".to_string()]), None),
+            notice_content(Some(&["large_text".to_string()]), None, &[]),
             "[python-state]\n\nYour Python kernel persisted through compaction; its remaining variables, imports, and helpers are still available. Variables above the per-variable snapshot limit were removed: large_text."
         );
         // Several names join comma-separated; nothing pruned keeps the
         // prune sentence out.
         assert_eq!(
-            notice_content(None, Some(&["alpha".to_string(), "beta".to_string()])),
+            notice_content(None, Some(&["alpha".to_string(), "beta".to_string()]), &[]),
             "[python-state]\n\nYour Python kernel persisted through compaction; its remaining variables, imports, and helpers are still available. These names are still defined: alpha, beta."
         );
         // An empty prune list is no disclosure either.
-        assert!(notice_content(Some(&[]), Some(&["v".to_string()]))
+        assert!(notice_content(Some(&[]), Some(&["v".to_string()]), &[])
             .contains("still available. These names"));
     }
 
@@ -388,7 +448,7 @@ mod tests {
     /// the wire, and the custom role wrapper around it.
     #[test]
     fn notice_row_is_display_false_without_details() {
-        let row = notice_message(notice_content(None, Some(&["v".to_string()])));
+        let row = notice_message(notice_content(None, Some(&["v".to_string()]), &[]));
         assert_eq!(row.custom_type, IPYTHON_STATE_CUSTOM_TYPE);
         assert!(!row.display);
         assert_eq!(row.details, None);

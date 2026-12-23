@@ -501,9 +501,13 @@ pub async fn create_session(mut config: SessionEngineConfig) -> anyhow::Result<S
     );
     let mut tools = config.tools.clone();
     if !tools.iter().any(|tool| tool.name() == "ipython") {
-        let definition = crate::tools::ipython::create_ipython_tool_definition(
+        let mut definition = crate::tools::ipython::create_ipython_tool_definition(
             &cwd.to_string_lossy(),
             super::runtime_wiring::ipython_tool_options(provisioner.clone()),
+        );
+        definition.execute = super::state_restore_notice::with_boot_notices(
+            definition.execute,
+            std::sync::Arc::clone(&boot_notice_rows),
         );
         tools.push(Arc::new(
             crate::session_engine::tool_bridge::ToolDefinitionBridge::new(definition),

@@ -360,6 +360,13 @@ impl IpythonKernelProvisioner {
         manager.list_namespace_names(signal).await
     }
 
+    /// One line per `bash()` command that still runs in the kernel, or `None`
+    /// if listing failed or no kernel is running.
+    pub async fn running_commands(&self, signal: Option<AbortSignal>) -> Option<Vec<String>> {
+        let manager = self.manager()?;
+        manager.running_commands(signal).await
+    }
+
     /// Dispose the kernel owned by this provisioner, including one still
     /// starting up. A still-queued boot drops out of the boot gate.
     /// Stop the owned kernel without marking the provisioner disposed (TS

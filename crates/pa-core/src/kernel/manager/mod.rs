@@ -748,8 +748,19 @@ impl ReplKernelManager {
         self.inner.mark_restored_namespace_fresh();
     }
 
-    /// Live user-defined top-level names, or `None` if the kernel isn\'t running.
+    /// Live user-defined top-level names, or `None` if the kernel isn't running.
     pub async fn list_namespace_names(&self, signal: Option<AbortSignal>) -> Option<Vec<String>> {
+        self.list_names(signal, "names").await
+    }
+
+    /// One line per `bash()` command that still runs, with the variable that
+    /// holds it, or `None` if the kernel isn't running.
+    pub async fn running_commands(&self, signal: Option<AbortSignal>) -> Option<Vec<String>> {
+        self.list_names(signal, "running").await
+    }
+
+    /// The strings under `field` in the answer to a names request.
+    async fn list_names(&self, signal: Option<AbortSignal>, field: &str) -> Option<Vec<String>> {
         if !self.is_running() {
             return None;
         }
@@ -766,7 +777,7 @@ impl ReplKernelManager {
                 let names = r
                     .done_fields
                     .as_ref()
-                    .and_then(|fields| fields.get("names"))
+                    .and_then(|fields| fields.get(field))
                     .and_then(Value::as_array)
                     .map(|a| {
                         a.iter()

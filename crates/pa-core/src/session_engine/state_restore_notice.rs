@@ -50,7 +50,7 @@ pub fn notice_content(result: &RestoreResult) -> String {
     } else {
         lines.push(format!(
             "Your Python kernel state was revived from your previous session. These names are available again: {}.",
-            result.restored.join(", ")
+            super::ipython_state::listed_names(&result.restored)
         ));
     }
     if !result.failed.is_empty() {
@@ -65,6 +65,36 @@ pub fn notice_content(result: &RestoreResult) -> String {
         ));
     }
     lines.join("\n")
+}
+
+/// Puts the boot notices that wait in `rows` in front of the first result of
+/// `execute`. A kernel that boots with the first cell of a turn settles after
+/// that turn was admitted: its notices came with the next one, long after the
+/// cells that needed them.
+pub(crate) fn with_boot_notices(
+    execute: crate::tools::tool_definition::ExecuteFn,
+    rows: std::sync::Arc<std::sync::Mutex<Vec<CustomMessage>>>,
+) -> crate::tools::tool_definition::ExecuteFn {
+    std::sync::Arc::new(move |id, params, signal, on_update| {
+        let run = execute(id, params, signal, on_update);
+        let rows = std::sync::Arc::clone(&rows);
+        Box::pin(async move {
+            let mut result = run.await?;
+            let waiting: Vec<CustomMessage> = rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain(..)
+                .collect();
+            for row in waiting.iter().rev() {
+                let notice = format!("{}\n\n", row.content.text());
+                result.content.insert(
+                    0,
+                    crate::tools::tool_definition::ToolContentBlock::text(notice),
+                );
+            }
+            Ok(result)
+        })
+    })
 }
 
 /// The next-turn notice row: display true, `details.restored` flagging
@@ -147,5 +177,38 @@ mod tests {
         assert!(
             content.ends_with("These could not be restored and must be recreated if needed: sock.")
         );
+    }
+
+    #[tokio::test]
+    async fn a_boot_during_a_turn_is_told_with_the_first_result() {
+        use crate::tools::tool_definition::ToolExecutionResult;
+        let rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let boots = std::sync::Arc::clone(&rows);
+        // The kernel boots while the first cell runs.
+        let execute = with_boot_notices(
+            std::sync::Arc::new(move |_id, params, _signal, _on_update| {
+                if params["boots"] == true {
+                    boots
+                        .lock()
+                        .unwrap()
+                        .push(notice_message(&restore(vec!["data"], vec![])));
+                }
+                Box::pin(async { Ok(ToolExecutionResult::text("42")) })
+            }),
+            rows,
+        );
+        let texts = |result: ToolExecutionResult| -> Vec<String> {
+            let texts = result.content.iter().filter_map(|block| block.as_text());
+            texts.map(str::to_string).collect()
+        };
+        let first = execute("a", serde_json::json!({ "boots": true }), None, None)
+            .await
+            .unwrap();
+        let first = texts(first);
+        assert!(first[0].starts_with("[python-state-restored]") && first[1] == "42");
+        let second = execute("b", serde_json::json!({ "boots": false }), None, None)
+            .await
+            .unwrap();
+        assert_eq!(texts(second), ["42"]);
     }
 }

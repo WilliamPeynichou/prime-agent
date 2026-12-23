@@ -29,7 +29,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .bash import _kill_live_handles
+from .bash import BashHandle, _kill_live_handles, running_commands
 
 PROTOCOL_VERSION = 3
 
@@ -1253,7 +1253,9 @@ def _list_names(ns: dict[str, Any]) -> list[str]:
 
 
 async def _handle_list_names(req: dict[str, Any], ns: dict[str, Any]) -> None:
-    _send({"event": "done", "id": req["id"], "status": "ok", "names": _list_names(ns)})
+    names = _list_names(ns)
+    handles = {id(ns[name]): name for name in names if isinstance(ns[name], BashHandle)}
+    _send({"event": "done", "id": req["id"], "status": "ok", "names": names, "running": running_commands(handles)})
 
 
 async def _handle_mcp_status(req: dict[str, Any], ns: dict[str, Any]) -> None:

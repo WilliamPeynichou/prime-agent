@@ -8,6 +8,7 @@ use crate::providers::anthropic::{
     get_anthropic_compat, is_always_on_adaptive_thinking_model, supports_adaptive_thinking,
     thinking_off_type, AnthropicOptions, AnthropicThinkingDisplay, CacheControl,
 };
+use crate::providers::simple_options::one_call_at_a_time;
 use crate::types::{Context, Model};
 use crate::utils_inner::sanitize_unicode::sanitize_surrogates;
 
@@ -143,7 +144,55 @@ pub(crate) fn build_params(
 
     if let Some(tool_choice) = options.and_then(|options| options.tool_choice.as_ref()) {
         params.insert("tool_choice".into(), tool_choice.to_json());
+    } else if model.provider == "anthropic" && one_call_at_a_time(context) {
+        params.insert(
+            "tool_choice".into(),
+            json!({ "type": "auto", "disable_parallel_tool_use": true }),
+        );
     }
 
     Value::Object(params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_single_tool_is_called_once_per_message() {
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test", "name": "Claude Test", "api": "anthropic-messages",
+            "provider": "anthropic", "baseUrl": "http://localhost", "reasoning": false, "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": 128_000, "maxTokens": 8192
+        }))
+        .unwrap();
+        let tool = |name: &str| {
+            serde_json::from_value(json!({
+                "name": name, "description": "", "parameters": {"type": "object", "properties": {}}
+            }))
+            .unwrap()
+        };
+        let choice = |model: &Model, tools: Vec<crate::types::Tool>| {
+            let context = Context {
+                system_prompt: None,
+                messages: vec![],
+                tools: Some(tools),
+            };
+            build_params(model, &context, false, None, None)
+                .get("tool_choice")
+                .cloned()
+        };
+        assert_eq!(
+            choice(&model, vec![tool("ipython")]),
+            Some(json!({ "type": "auto", "disable_parallel_tool_use": true }))
+        );
+        assert_eq!(choice(&model, vec![tool("read"), tool("bash")]), None);
+        // Other vendors that speak the same protocol may not know the option.
+        let other = Model {
+            provider: "kimi".into(),
+            ..model
+        };
+        assert_eq!(choice(&other, vec![tool("ipython")]), None);
+    }
 }

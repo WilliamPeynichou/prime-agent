@@ -37,7 +37,7 @@ use crate::providers::openai_responses_shared::{
     ConvertResponsesToolsOptions, ReasoningSummary, ResponsesStreamHooks, ResponsesStreamProcessor,
     OPENAI_TOOL_CALL_PROVIDERS,
 };
-use crate::providers::simple_options::build_base_options;
+use crate::providers::simple_options::{build_base_options, one_call_at_a_time};
 use crate::registry::Provider;
 use crate::types::{
     done_reason, error_reason, AssistantMessage, Context, Model, ModelThinkingLevel, ServiceTier,
@@ -730,7 +730,10 @@ fn build_request_body(
         body.insert("prompt_cache_key".into(), json!(session_id));
     }
     body.insert("tool_choice".into(), json!("auto"));
-    body.insert("parallel_tool_calls".into(), json!(true));
+    body.insert(
+        "parallel_tool_calls".into(),
+        json!(!one_call_at_a_time(context)),
+    );
 
     if let Some(temperature) = options.base.temperature {
         body.insert("temperature".into(), json!(temperature));

@@ -2,7 +2,7 @@
 //! Ported from `packages/ai/src/providers/simple-options.ts`.
 
 use crate::types::{
-    Model, ModelThinkingLevel, SimpleStreamOptions, StreamOptions, ThinkingBudgets,
+    Context, Model, ModelThinkingLevel, SimpleStreamOptions, StreamOptions, ThinkingBudgets,
 };
 
 /// The per-request output cap when the caller sets no `max_tokens` (TS
@@ -150,6 +150,14 @@ pub fn effective_request_max_tokens(model: &Model, reasoning: ModelThinkingLevel
         Ok((max_tokens, _thinking_budget)) => max_tokens.max(base),
         Err(_) => base,
     }
+}
+
+/// Whether to ask for one tool call per message. A single tool is the Python
+/// kernel, which runs one cell at a time: a second cell in the same message is
+/// written before the result of the first one is known.
+#[must_use]
+pub(crate) fn one_call_at_a_time(context: &Context) -> bool {
+    context.tools.as_ref().is_some_and(|tools| tools.len() == 1)
 }
 
 #[cfg(test)]

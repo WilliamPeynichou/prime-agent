@@ -46,6 +46,14 @@ fn session_with_turns(cwd: &std::path::Path, turns: usize) -> SessionManager {
     session
 }
 
+/// What the summarizer wrote, without the words of the user that follow it.
+fn written(summary: &str) -> &str {
+    summary
+        .split("\n\n<user-messages>")
+        .next()
+        .unwrap_or_default()
+}
+
 /// The faux provider with one scripted summarizer response. The faux
 /// seam is process-global, so every registration unregisters on drop.
 fn faux_registration() -> pa_ai::faux::FauxProviderRegistration {

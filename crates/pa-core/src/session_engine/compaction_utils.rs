@@ -130,8 +130,8 @@ pub fn format_file_operations(read_files: &[String], modified_files: &[String]) 
     format!("\n\n{}", sections.join("\n\n"))
 }
 
-/// Remove `<read-files>`/`<modified-files>` blocks from a stored summary
-/// (TS #2385 `stripFileListBlocks`). The blocks are re-appended
+/// Remove `<read-files>`/`<modified-files>`/`<user-messages>` blocks from a
+/// stored summary (TS #2385 `stripFileListBlocks`). The blocks are re-appended
 /// mechanically after every summarization (`compute_file_lists` +
 /// [`format_file_operations`]) and the lists live on in the compaction
 /// entry's details; feeding the stale blocks back into the update prompt
@@ -149,7 +149,7 @@ pub fn strip_file_list_blocks(summary: &str) -> String {
     let mut rest = summary;
     loop {
         // The earliest open tag wins, mirroring the TS regex's scan.
-        let next = ["read-files", "modified-files"]
+        let next = ["read-files", "modified-files", "user-messages"]
             .iter()
             .filter_map(|tag| rest.find(&format!("<{tag}>")).map(|pos| (pos, *tag)))
             .min_by_key(|(pos, _)| *pos);
@@ -197,7 +197,7 @@ fn truncate_for_summary(text: &str, max_chars: usize) -> String {
     format!("{head}\n\n[... {elided} characters truncated; first {head_chars} and last {TOOL_RESULT_TAIL_CHARS} kept ...]\n\n{tail}")
 }
 
-fn user_text(content: &pa_types::ai::UserContent) -> String {
+pub(super) fn user_text(content: &pa_types::ai::UserContent) -> String {
     match content {
         pa_types::ai::UserContent::Text(text) => text.clone(),
         pa_types::ai::UserContent::Blocks(blocks) => blocks

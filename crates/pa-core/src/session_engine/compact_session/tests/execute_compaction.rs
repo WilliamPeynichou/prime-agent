@@ -214,7 +214,7 @@ async fn execute_compaction_streams_summary_deltas_to_the_sink() {
     // summary text (the faux provider chunks the scripted response
     // into provider-sized pieces; the sink receives each chunk).
     assert!(!deltas.is_empty(), "the sink saw at least one delta");
-    assert_eq!(deltas, "## Goal\nsummarized goal");
+    assert_eq!(written(&deltas), "## Goal\nsummarized goal");
     // The convergence invariant: a client accumulating every delta
     // holds exactly the committed summary the settled end carries.
     assert_eq!(deltas, run.result.summary);
@@ -333,7 +333,7 @@ async fn split_turn_compaction_streams_in_final_order_and_converges() {
     // summary itself — the two halves are the two scripted texts.
     let mut scripted = vec!["the history summary", "the turn prefix summary"];
     scripted.sort_unstable();
-    let mut committed = vec![history_text, prefix_text];
+    let mut committed = vec![history_text, written(prefix_text)];
     committed.sort_unstable();
     assert_eq!(committed, scripted);
 

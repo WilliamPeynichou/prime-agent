@@ -1521,6 +1521,9 @@ fn acp_overflow_recovery_compacts_and_retries_the_turn() {
     );
     let metas = compaction_metas(&updates);
     assert_eq!(metas.len(), 1, "one compaction meta: {metas:?}");
-    assert_eq!(metas[0]["summary"], "the summary");
+    assert!(metas[0]["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("the summary"));
     assert!(metas[0]["tokensBefore"].as_u64().unwrap() > 0);
 }

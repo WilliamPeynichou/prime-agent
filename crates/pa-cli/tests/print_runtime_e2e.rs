@@ -546,7 +546,10 @@ fn print_mode_overflow_json_streams_the_compaction_events() {
         })
         .expect("the successful compaction_end event");
     assert!(start_at < success_at);
-    assert_eq!(events[success_at]["result"]["summary"], "the summary");
+    assert!(events[success_at]["result"]["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("the summary"));
     assert_eq!(events[success_at]["aborted"], false);
     // The retried turn's overflow error settles after the compaction.
     let retried_error_at = events

@@ -114,12 +114,15 @@ fn threshold_crossing_auto_compacts_with_the_event_pair() {
     };
     assert!(compaction_index > start_index);
     assert_eq!(event["reason"], "threshold");
-    assert_eq!(event["result"]["summary"], "the summary");
+    assert_eq!(
+        crate::auto_compaction::written(&event["result"]["summary"]),
+        "the summary"
+    );
     // The threshold event's result carries the TS dataKeys too: the
     // file-op `details` verbatim from the durable entry.
     assert_eq!(
         event["result"]["details"],
-        serde_json::json!({ "readFiles": [], "modifiedFiles": [] })
+        serde_json::json!({ "readFiles": [], "modifiedFiles": [], "userMessages": ["seed turn"] })
     );
     assert!(entry["firstKeptEntryId"].is_string());
     // Exactly one pair for the admission: the pre-turn check on the
@@ -316,7 +319,7 @@ fn threshold_compaction_stays_on_the_session_provider_after_a_resolution_drift()
         .iter()
         .find_map(|event| match event {
             EngineEvent::Compaction { event, .. } => {
-                event["result"]["summary"].as_str().map(str::to_string)
+                Some(crate::auto_compaction::written(&event["result"]["summary"]))
             }
             _ => None,
         })
@@ -1175,7 +1178,10 @@ fn compact_session_command_emits_the_result_on_success() {
     assert_eq!(end["aborted"], false);
     assert_eq!(end["customInstructions"], "focus on the goal");
     let result = end["result"].as_object().expect("the result payload");
-    assert_eq!(result["summary"], "## Summary\nthe session story");
+    assert_eq!(
+        crate::auto_compaction::written(&result["summary"]),
+        "## Summary\nthe session story"
+    );
     assert!(result["tokensBefore"].as_u64().unwrap_or_default() > 0);
     // The TS dataKeys on the wire result (the live golden,
     // `tests/goldens/compaction-live-ts.json`): summary, firstKeptEntryId,
@@ -1190,7 +1196,7 @@ fn compact_session_command_emits_the_result_on_success() {
     );
     assert_eq!(
         result["details"],
-        serde_json::json!({ "readFiles": [], "modifiedFiles": [] })
+        serde_json::json!({ "readFiles": [], "modifiedFiles": [], "userMessages": ["first"] })
     );
     assert!(result.get("usage").is_none());
     // The durable rows stay minimal (TS's queued `/compact` catch arm

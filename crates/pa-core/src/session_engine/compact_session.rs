@@ -7,7 +7,7 @@ use super::compaction::{estimate_context_tokens, find_cut_point, CutPointResult}
 use super::compaction_exec;
 use super::compaction_exec::{
     build_summarization_request, build_turn_prefix_request, compaction_entry_for,
-    complete_summary_call, details_for, file_ops_block, split_summary, summed_usage,
+    complete_summary_call, details_for, split_summary, summary_suffix, summed_usage,
     CompactionDetails, CompactionResult, SummaryDeltaSink, SummarySlice, NO_PRIOR_HISTORY,
 };
 use super::compaction_utils;
@@ -97,10 +97,9 @@ pub struct CompactOptions<'a> {
 /// The model-visible message produced by a session entry (summarizer input).
 fn message_from_entry(entry: &FileEntry) -> Option<AgentMessage> {
     match entry {
-        FileEntry::Message { message, .. } => match message {
-            AgentMessage::ToolResult(_) => None,
-            _ => Some(message.clone()),
-        },
+        // Tool results included, shortened by `serialize_conversation`: without
+        // them the summary cannot tell what passed, failed or is still running.
+        FileEntry::Message { message, .. } => Some(message.clone()),
         FileEntry::CustomMessage { payload, .. } => {
             if payload.custom_type == "harness_digest" {
                 return None;
@@ -408,10 +407,7 @@ pub async fn execute_compaction(
             Some(prefix) => split_summary("", &prefix.summary),
             None => String::new(),
         };
-        remainder.push_str(&file_ops_block(
-            &details.read_files,
-            &details.modified_files,
-        ));
+        remainder.push_str(&summary_suffix(&details));
         if !remainder.is_empty() {
             sink(&remainder);
         }
@@ -423,10 +419,7 @@ pub async fn execute_compaction(
         Some(prefix) => split_summary(&history_slice.summary, &prefix.summary),
         None => history_slice.summary.clone(),
     };
-    summary.push_str(&file_ops_block(
-        &details.read_files,
-        &details.modified_files,
-    ));
+    summary.push_str(&summary_suffix(&details));
     let mut slices = vec![history_slice];
     if let Some(prefix) = turn_prefix_slice {
         slices.push(prefix);

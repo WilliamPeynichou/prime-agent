@@ -4,7 +4,8 @@
 
 use super::compaction::{build_summarization_prompt, CutPointResult};
 use super::compaction_utils::{
-    compute_file_lists, extract_file_ops_from_message, format_file_operations, FileOperations,
+    compute_file_lists, extract_file_ops_from_message, format_file_operations, user_text,
+    FileOperations,
 };
 use super::messages::convert_to_llm;
 use pa_types::ai::{AssistantMessage, TextContent, UserContent, UserContentBlock, UserMessage};
@@ -17,7 +18,20 @@ use std::fmt::Write as _;
 pub struct CompactionDetails {
     pub read_files: Vec<String>,
     pub modified_files: Vec<String>,
+    /// What the user wrote, oldest first: requests and corrections must not
+    /// depend on how the summarizer words them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_messages: Vec<String>,
 }
+
+/// Longest excerpt of one user message.
+const USER_MESSAGE_MAX_CHARS: usize = 1_500;
+/// Claake writes this line between its own notes (mode, lessons, Party) and the
+/// words of the user.
+const USER_WORDS_START: &str = "[Claake: what follows is the user's own message.]";
+/// All the user messages together (about 6k tokens): the oldest leave first,
+/// the goal section of the summary carries them.
+const USER_MESSAGES_MAX_CHARS: usize = 24_000;
 
 /// The result of running a compaction.
 #[derive(Debug, Clone, PartialEq)]
@@ -279,29 +293,55 @@ pub fn summed_usage(slices: &[SummarySlice]) -> Option<pa_types::ai::Usage> {
     total
 }
 
-/// File operations preserved across prior compactions plus current messages.
-fn extract_file_operations(
-    messages: &[AgentMessage],
+/// What the prior compaction recorded, if any.
+fn previous_details(
     entries: &[FileEntry],
     prev_compaction_index: Option<usize>,
-) -> FileOperations {
-    let mut ops = FileOperations::default();
-    if let Some(index) = prev_compaction_index {
-        if let Some(FileEntry::Compaction { payload, .. }) = entries.get(index) {
-            if payload.from_hook != Some(true) {
-                if let Some(details) = payload.details.clone() {
-                    if let Ok(details) = serde_json::from_value::<CompactionDetails>(details) {
-                        ops.read.extend(details.read_files);
-                        ops.edited.extend(details.modified_files);
-                    }
-                }
+) -> CompactionDetails {
+    let Some(FileEntry::Compaction { payload, .. }) =
+        prev_compaction_index.and_then(|index| entries.get(index))
+    else {
+        return CompactionDetails::default();
+    };
+    payload
+        .details
+        .clone()
+        .filter(|_| payload.from_hook != Some(true))
+        .and_then(|details| serde_json::from_value(details).ok())
+        .unwrap_or_default()
+}
+
+/// The user messages of prior compactions, then those of `messages`, within
+/// the budget.
+fn extract_user_messages(messages: &[AgentMessage], previous: Vec<String>) -> Vec<String> {
+    let new = messages.iter().filter_map(|message| match message {
+        AgentMessage::User(user) => {
+            let text = user_text(&user.content);
+            let text = text
+                .rsplit_once(USER_WORDS_START)
+                .map_or(text.as_str(), |(_, words)| words)
+                .trim();
+            let mut excerpt: String = text.chars().take(USER_MESSAGE_MAX_CHARS).collect();
+            if excerpt.len() < text.len() {
+                excerpt.push_str(" [...]");
             }
+            (!excerpt.is_empty()).then_some(excerpt)
         }
-    }
-    for message in messages {
-        extract_file_ops_from_message(message, &mut ops);
-    }
-    ops
+        _ => None,
+    });
+    let mut all: Vec<String> = previous.into_iter().chain(new).collect();
+    let mut room = USER_MESSAGES_MAX_CHARS;
+    let kept = all
+        .iter()
+        .rev()
+        .take_while(|text| {
+            let size = text.chars().count();
+            let fits = size <= room;
+            room = room.saturating_sub(size);
+            fits
+        })
+        .count();
+    all.split_off(all.len() - kept)
 }
 
 /// Inputs to a compaction run.
@@ -409,18 +449,34 @@ pub fn details_for(
     entries: &[FileEntry],
     prev_compaction_index: Option<usize>,
 ) -> CompactionDetails {
-    let ops = extract_file_operations(messages, entries, prev_compaction_index);
+    let previous = previous_details(entries, prev_compaction_index);
+    let mut ops = FileOperations::default();
+    ops.read.extend(previous.read_files);
+    ops.edited.extend(previous.modified_files);
+    for message in messages {
+        extract_file_ops_from_message(message, &mut ops);
+    }
     let (read_files, modified_files) = compute_file_lists(&ops);
     CompactionDetails {
         read_files,
         modified_files,
+        user_messages: extract_user_messages(messages, previous.user_messages),
     }
 }
 
-/// The XML file-ops block appended to a summary presentation.
+/// What follows the summary mechanically, without going through the
+/// summarizer: the file lists, then the words of the user.
 #[must_use]
-pub fn file_ops_block(read_files: &[String], modified_files: &[String]) -> String {
-    format_file_operations(read_files, modified_files)
+pub fn summary_suffix(details: &CompactionDetails) -> String {
+    let mut suffix = format_file_operations(&details.read_files, &details.modified_files);
+    if !details.user_messages.is_empty() {
+        let _ = write!(
+            suffix,
+            "\n\n<user-messages>\nWhat the user wrote before this point, word for word, oldest first. Where the summary above disagrees, this is right.\n\n- {}\n</user-messages>",
+            details.user_messages.join("\n- ")
+        );
+    }
+    suffix
 }
 
 #[cfg(test)]
@@ -500,6 +556,7 @@ mod tests {
         let details = CompactionDetails {
             read_files: vec!["a.rs".to_string()],
             modified_files: vec![],
+            ..CompactionDetails::default()
         };
         assert_eq!(
             compaction_entry_for(&result, &details, Some("focus"), None, None),
@@ -567,6 +624,7 @@ mod tests {
         let details = CompactionDetails {
             read_files: vec!["a.rs".to_string(), "b.rs".to_string()],
             modified_files: vec!["c.rs".to_string()],
+            ..CompactionDetails::default()
         };
         assert_eq!(
             serde_json::to_string(&details).unwrap(),
@@ -740,5 +798,39 @@ mod tests {
             }
             _ => panic!("expected user message"),
         }
+    }
+
+    #[test]
+    fn the_words_of_the_user_survive_every_compaction() {
+        let compaction = |details: CompactionDetails| FileEntry::Compaction {
+            payload: CompactionEntry {
+                details: Some(serde_json::to_value(details).unwrap()),
+                from_hook: Some(false),
+                ..CompactionEntry::default()
+            },
+            base: EntryBase {
+                id: Some("c1".to_string()),
+                parent_id: None,
+                timestamp: None,
+                rest: serde_json::Map::default(),
+            },
+        };
+        let first = details_for(&[user("only the button"), user("  ")], &[], None);
+        assert_eq!(first.user_messages, ["only the button"]);
+        let entries = [compaction(first)];
+        let noted = format!("[Claake mode: Ask.]\n\n{USER_WORDS_START}\n\nand in French");
+        let second = details_for(&[user(&noted)], &entries, Some(0));
+        assert_eq!(second.user_messages, ["only the button", "and in French"]);
+        let suffix = summary_suffix(&second);
+        assert!(suffix.ends_with("- only the button\n- and in French\n</user-messages>"));
+
+        // A pasted file is shortened, and the newest messages win the budget.
+        let long = "x".repeat(USER_MESSAGE_MAX_CHARS * 2);
+        let many: Vec<AgentMessage> = (0..40).map(|_| user(&long)).chain([user("stop")]).collect();
+        let kept = details_for(&many, &[], None).user_messages;
+        assert!(
+            kept.iter().map(|text| text.chars().count()).sum::<usize>() <= USER_MESSAGES_MAX_CHARS
+        );
+        assert!(kept.len() > 10 && kept.last().unwrap() == "stop" && kept[0].ends_with(" [...]"));
     }
 }

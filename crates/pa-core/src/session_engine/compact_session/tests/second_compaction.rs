@@ -75,7 +75,7 @@ async fn second_compaction_updates_the_prior_summary_over_new_history() {
     let CompactOutcome::Ran(first) = outcome else {
         panic!("expected the first compaction to run")
     };
-    assert_eq!(first.result.summary, "the first summary");
+    assert_eq!(written(&first.result.summary), "the first summary");
     let mut requests = seen.lock().unwrap().clone();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].contains("Create a structured context checkpoint summary"));
@@ -118,7 +118,14 @@ async fn second_compaction_updates_the_prior_summary_over_new_history() {
     assert!(!request.contains("[User]: turn zero"));
     assert!(!request.contains("[User]: turn one"));
     // The merged durable entry: the updated summary, the new cut.
-    assert_eq!(second.result.summary, "the second summary");
+    assert_eq!(written(&second.result.summary), "the second summary");
+    // The words of the user follow it, those of the first compaction included,
+    // and the summarizer never sees them as a part of the prior summary.
+    assert!(second
+        .result
+        .summary
+        .ends_with("- turn zero\n- turn one\n- turn two\n- turn three\n</user-messages>"));
+    assert!(!request.contains("<user-messages>"));
     let kept_id = session
         .get_all_entries()
         .iter()
@@ -133,7 +140,7 @@ async fn second_compaction_updates_the_prior_summary_over_new_history() {
         .get_entries()
         .iter()
         .filter_map(|entry| match entry {
-            FileEntry::Compaction { payload, .. } => Some(payload.summary.clone()),
+            FileEntry::Compaction { payload, .. } => Some(written(&payload.summary).to_string()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -241,7 +248,7 @@ async fn second_compaction_request_carries_the_anchor_and_strips_file_blocks() {
         panic!("expected the first compaction to run")
     };
     assert_eq!(
-        first.result.summary,
+        written(&first.result.summary),
         "the first summary\n\n<modified-files>\na.rs\n</modified-files>"
     );
     // The initial-prompt path: no previous summary, no anchor.
@@ -320,7 +327,7 @@ async fn second_compaction_request_carries_the_anchor_and_strips_file_blocks() {
     // entry details plus the mechanical append are the single source
     // of truth for file lists.
     assert_eq!(
-        second.result.summary,
+        written(&second.result.summary),
         "the second summary\n\n<modified-files>\na.rs\n</modified-files>"
     );
     registration.unregister();
@@ -476,7 +483,7 @@ async fn second_compaction_split_turn_history_updates_prefix_does_not() {
     // The merged summary carries the split marker behind the updated
     // history summary.
     assert_eq!(
-        second.result.summary,
+        written(&second.result.summary),
         "the updated history summary\n\n---\n\n**Turn Context (split turn):**\n\nthe turn prefix summary"
     );
     registration.unregister();

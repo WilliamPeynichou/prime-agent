@@ -478,8 +478,12 @@ pub const TURN_PREFIX_SUMMARIZATION_PROMPT: &str = "This is the PREFIX of a turn
 
 const UPDATE_SUMMARIZATION_PROMPT: &str = "The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.\n\nUpdate the existing structured summary with new information. RULES:\n- PRESERVE all existing information from the previous summary\n- ADD new progress, decisions, and context from the new messages\n- UPDATE the Progress section: move items from \"In Progress\" to \"Done\" when completed\n- UPDATE \"Next Steps\" based on what was accomplished\n- PRESERVE exact file paths, function names, and error messages\n- If something is no longer relevant, you may remove it\n\nUse this EXACT format:\n\n## Goal\n[Preserve existing goals, add new ones if the task expanded]\n\n## Constraints & Preferences\n- [Preserve existing, add new ones discovered]\n\n## Progress\n### Done\n- [x] [Include previously done items AND newly completed items]\n\n### In Progress\n- [ ] [Current work - update based on progress]\n\n### Blocked\n- [Current blockers - remove if resolved]\n\n## Key Decisions\n- **[Decision]**: [Brief rationale] (preserve all previous, add new)\n\n## Next Steps\n1. [Update based on current state]\n\n## Critical Context\n- [Preserve important context, add new if needed]\n\nKeep each section concise. Preserve exact file paths, function names, and error messages.";
 
+/// Guards the facts of a summary: an operation still running or a check whose
+/// result was not seen used to come out as done.
+const FACTS_SUMMARY_NOTE: &str = "Write only what the conversation shows. A check passed only if its result says so, and an operation is over only if its result is there; otherwise list it under In Progress with what is needed to find it again (run id, pid, branch, commit, file). Keep the exact values that later steps need. Keep what the user allowed and refused. The user's own messages follow your summary word for word: do not copy them.";
+
 /// The instruction part of the summarization prompt (initial or update
-/// template, user instructions, kernel persistence note).
+/// template, user instructions, facts and kernel persistence notes).
 #[must_use]
 pub fn build_summarization_prompt(
     custom_instructions: Option<&str>,
@@ -496,7 +500,7 @@ pub fn build_summarization_prompt(
             "\n\n<user-instructions>\nThe user provided these instructions for this summary. Follow them with high priority while keeping the section format above: emphasize what they ask to focus on, and preserve verbatim anything they ask to remember.\n{custom_instructions}\n</user-instructions>"
         );
     }
-    format!("{base}\n\n{KERNEL_PERSIST_SUMMARY_NOTE}")
+    format!("{base}\n\n{FACTS_SUMMARY_NOTE}\n\n{KERNEL_PERSIST_SUMMARY_NOTE}")
 }
 
 #[cfg(test)]

@@ -752,7 +752,10 @@ async fn requested_compaction_streams_the_ts_event_pair() {
         .expect("the compaction_end event");
     assert!(start_at < end_at);
     assert_eq!(events[end_at]["reason"], "requested");
-    assert_eq!(events[end_at]["result"]["summary"], "the summary");
+    assert!(events[end_at]["result"]["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("the summary"));
     assert_eq!(events[end_at]["aborted"], false);
     assert_eq!(events[end_at]["willRetry"], false);
     assert_eq!(events[end_at]["customInstructions"], "focus on the goal");
@@ -1136,7 +1139,10 @@ async fn threshold_compaction_streams_the_ts_event_pair() {
         .expect("the compaction_end event");
     assert!(start_at < end_at);
     assert_eq!(events[end_at]["reason"], "threshold");
-    assert_eq!(events[end_at]["result"]["summary"], "the summary");
+    assert!(events[end_at]["result"]["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("the summary"));
     assert_eq!(events[end_at]["aborted"], false);
     assert_eq!(events[end_at]["willRetry"], false);
     assert!(
@@ -1209,7 +1215,10 @@ async fn pre_turn_check_consumes_a_pending_request_before_the_prompt() {
     );
     assert_eq!(captured[1]["type"], "compaction_end");
     assert_eq!(captured[1]["reason"], "requested");
-    assert_eq!(captured[1]["result"]["summary"], "the summary");
+    assert!(captured[1]["result"]["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("the summary"));
     assert_eq!(captured[1]["willRetry"], false);
     assert_eq!(
         captured
@@ -1326,7 +1335,10 @@ async fn pre_turn_threshold_arm_compacts_a_resumed_session_before_the_prompt() {
     );
     assert_eq!(events[1]["type"], "compaction_end");
     assert_eq!(events[1]["reason"], "threshold");
-    assert_eq!(events[1]["result"]["summary"], "the resumed summary");
+    assert!(events[1]["result"]["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("the resumed summary"));
     assert_eq!(events[1]["willRetry"], false);
     assert_eq!(compaction_count(&engine_b).await, 1);
     assert!(outcome_rows(&engine_b).await.is_empty());

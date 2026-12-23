@@ -655,12 +655,19 @@ mod tests {
         assert_eq!(ends.len(), 2);
         assert_eq!(ends[0]["reason"], "overflow");
         assert_eq!(ends[0]["willRetry"], true);
-        assert_eq!(ends[0]["result"]["summary"], "the summary");
+        assert_eq!(
+            crate::auto_compaction::written(&ends[0]["result"]["summary"]),
+            "the summary"
+        );
         // The overflow result carries the TS dataKeys too: the file-op
         // `details` verbatim from the durable entry.
         assert_eq!(
             ends[0]["result"]["details"],
-            json!({ "readFiles": [], "modifiedFiles": [] })
+            json!({
+                "readFiles": [],
+                "modifiedFiles": [],
+                "userMessages": [format!("seed turn {} [...]", "x".repeat(1_490))],
+            })
         );
         let reported = "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.";
         assert_eq!(
@@ -729,7 +736,10 @@ mod tests {
         let ends = compaction_ends(&probe_events);
         assert_eq!(ends.len(), 1);
         assert_eq!(ends[0]["willRetry"], true);
-        assert_eq!(ends[0]["result"]["summary"], "the summary");
+        assert_eq!(
+            crate::auto_compaction::written(&ends[0]["result"]["summary"]),
+            "the summary"
+        );
         // The retried turn's reply is the run's settled outcome.
         let assistant = assistant_messages(&probe_events);
         assert_eq!(assistant.len(), 2);
@@ -782,7 +792,10 @@ mod tests {
         let ends = compaction_ends(&probe_events);
         assert_eq!(ends.len(), 1);
         assert_eq!(ends[0]["willRetry"], true);
-        assert_eq!(ends[0]["result"]["summary"], "the summary");
+        assert_eq!(
+            crate::auto_compaction::written(&ends[0]["result"]["summary"]),
+            "the summary"
+        );
         // The retried turn's reply is the run's settled outcome: no
         // failure rows, no surfaced raw error.
         let assistant = assistant_messages(&probe_events);
@@ -893,7 +906,10 @@ mod tests {
         let ends = compaction_ends(&next_events);
         assert_eq!(ends.len(), 1);
         assert_eq!(ends[0]["willRetry"], true);
-        assert_eq!(ends[0]["result"]["summary"], "the second summary");
+        assert_eq!(
+            crate::auto_compaction::written(&ends[0]["result"]["summary"]),
+            "the second summary"
+        );
         let compaction_at = next_events
             .iter()
             .position(|event| matches!(event, EngineEvent::CompactionStart { .. }))

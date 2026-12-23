@@ -581,9 +581,11 @@ fn threshold_compaction_streams_summary_deltas_to_attached_clients() {
         .iter()
         .map(|index| client.events[*index]["delta"].as_str().expect("delta text"))
         .collect();
-    assert_eq!(deltas, SUMMARY_CHUNKS.to_vec(), "generation order holds");
+    let (words, written) = deltas.split_last().expect("at least one delta");
+    assert_eq!(written, SUMMARY_CHUNKS, "generation order holds");
+    assert_eq!(written.concat(), FULL_SUMMARY);
+    assert!(words.starts_with("\n\n<user-messages>") && words.contains("\n- seed turn\n"));
     let streamed = deltas.concat();
-    assert_eq!(streamed, FULL_SUMMARY);
     // The settled end carries the same text: the streamed block resolves
     // into the final summary entry (the end's result is the summary's
     // only durable source).
@@ -592,7 +594,7 @@ fn threshold_compaction_streams_summary_deltas_to_attached_clients() {
         end_event["result"]["summary"]
             .as_str()
             .expect("result summary"),
-        FULL_SUMMARY
+        streamed
     );
 
     // The delta frames are ephemeral: the durable session file carries

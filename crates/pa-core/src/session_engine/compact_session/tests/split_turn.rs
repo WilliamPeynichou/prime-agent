@@ -139,7 +139,7 @@ async fn split_turn_compaction_runs_two_summarizer_calls_and_merges_the_turn_con
     assert_eq!(prefix_response, "the turn prefix summary");
     // The merged summary: history, the split marker, the turn context.
     assert_eq!(
-        run.result.summary,
+        written(&run.result.summary),
         "the history summary\n\n---\n\n**Turn Context (split turn):**\n\nthe turn prefix summary"
     );
     assert_eq!(run.result.first_kept_entry_id, kept_id);
@@ -470,7 +470,7 @@ async fn split_turn_without_history_makes_only_the_prefix_call() {
     assert!(requests[0].contains("PREFIX of a turn that was too large to keep"));
     // The merged summary stands the literal in for the history half.
     assert_eq!(
-        run.result.summary,
+        written(&run.result.summary),
         "No prior history.\n\n---\n\n**Turn Context (split turn):**\n\nthe turn prefix summary"
     );
     assert_eq!(run.result.first_kept_entry_id, kept_id);

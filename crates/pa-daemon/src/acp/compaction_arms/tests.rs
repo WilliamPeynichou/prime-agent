@@ -304,7 +304,10 @@ async fn threshold_arm_compacts_and_publishes_the_acp_meta() {
     assert_eq!(response["result"]["stopReason"], "end_turn");
     let metas = AcpTestBed::compaction_metas(&notifications);
     assert_eq!(metas.len(), 1, "one compaction meta: {metas:?}");
-    assert_eq!(metas[0]["summary"], "the summary");
+    assert_eq!(
+        crate::auto_compaction::written(&metas[0]["summary"]),
+        "the summary"
+    );
     assert!(metas[0]["tokensBefore"].as_u64().unwrap() > 0);
     assert!(
         bed.entries()
@@ -363,7 +366,10 @@ async fn overflow_arm_compacts_and_retries_the_turn() {
     assert_eq!(response["result"]["stopReason"], "end_turn");
     let metas = AcpTestBed::compaction_metas(&notifications);
     assert_eq!(metas.len(), 1, "one compaction meta: {metas:?}");
-    assert_eq!(metas[0]["summary"], "the summary");
+    assert_eq!(
+        crate::auto_compaction::written(&metas[0]["summary"]),
+        "the summary"
+    );
     assert!(metas[0]["tokensBefore"].as_u64().unwrap() > 0);
     // The retried turn is the settled outcome: no failure rows on the
     // recovered run (the daemon worker's contract).
@@ -419,7 +425,10 @@ async fn overflow_retry_that_overflows_again_reports_once() {
     );
     let metas = AcpTestBed::compaction_metas(&notifications);
     assert_eq!(metas.len(), 2, "the run + the report: {metas:?}");
-    assert_eq!(metas[0]["summary"], "the summary");
+    assert_eq!(
+        crate::auto_compaction::written(&metas[0]["summary"]),
+        "the summary"
+    );
     assert_eq!(metas[1], json!({}));
     // The durable disclosure row carries the TS report text.
     let entries = bed.entries().await;
@@ -480,7 +489,10 @@ async fn requested_arm_consumes_the_scheduled_compaction() {
     assert_eq!(response["result"]["stopReason"], "end_turn");
     let metas = AcpTestBed::compaction_metas(&notifications);
     assert_eq!(metas.len(), 1, "one compaction meta: {metas:?}");
-    assert_eq!(metas[0]["summary"], "the requested summary");
+    assert_eq!(
+        crate::auto_compaction::written(&metas[0]["summary"]),
+        "the requested summary"
+    );
     assert!(!bed.engine.turn_boundary.compaction_scheduled().await);
     assert!(
         bed.entries()
@@ -580,7 +592,10 @@ async fn overflow_state_resets_per_agent_run() {
     assert_eq!(response["result"]["stopReason"], "end_turn");
     let metas = AcpTestBed::compaction_metas(&notifications);
     assert_eq!(metas.len(), 1, "a fresh attempt ran: {metas:?}");
-    assert_eq!(metas[0]["summary"], "the second summary");
+    assert_eq!(
+        crate::auto_compaction::written(&metas[0]["summary"]),
+        "the second summary"
+    );
 }
 
 /// The overflow retry re-issues without re-adding the user message (TS

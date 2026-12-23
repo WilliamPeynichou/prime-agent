@@ -299,3 +299,12 @@ impl AgentSessionEngine {
         AutoCompactionRun::Ran
     }
 }
+
+/// What the summarizer wrote in a compaction result, for the tests: the words
+/// of the user follow it.
+#[cfg(test)]
+pub(crate) fn written(summary: &serde_json::Value) -> String {
+    pa_core::session_engine::compaction_utils::strip_file_list_blocks(
+        summary.as_str().unwrap_or_default(),
+    )
+}

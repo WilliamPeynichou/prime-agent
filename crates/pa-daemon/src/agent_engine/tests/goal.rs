@@ -234,7 +234,11 @@ fn recovered_engine_compaction_walk_sees_the_durable_history() {
     );
     match outcome {
         crate::engine::CompactionOutcome::Compacted { run } => {
-            assert_eq!(run.result["summary"], "the summary", "the compact ran");
+            assert_eq!(
+                crate::auto_compaction::written(&run.result["summary"]),
+                "the summary",
+                "the compact ran"
+            );
             assert!(
                 run.result["firstKeptEntryId"].is_string(),
                 "the cut resolved a kept entry: {run:?}"

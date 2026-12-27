@@ -42,15 +42,17 @@ pub fn convert_messages(model: &Model, context: &Context, compat: &ResolvedCompa
     let mut index = 0usize;
     while index < transformed.len() {
         let msg = &transformed[index];
-        // Some providers don't allow user messages directly after tool results.
-        if compat.requires_assistant_after_tool_result
-            && last_role == Some("toolResult")
-            && matches!(msg, Message::User(_))
-        {
-            params.push(json!({
-                "role": "assistant",
-                "content": "I have processed the tool results.",
-            }));
+        // Some providers don't allow user messages directly after tool results,
+        // nor after another one.
+        if compat.requires_assistant_after_tool_result && matches!(msg, Message::User(_)) {
+            let bridge = match last_role {
+                Some("toolResult") => Some("I have processed the tool results."),
+                Some("user") => Some(""),
+                _ => None,
+            };
+            if let Some(content) = bridge {
+                params.push(json!({ "role": "assistant", "content": content }));
+            }
         }
 
         match msg {
@@ -557,6 +559,45 @@ mod tests {
             headers: None,
             compat: None,
         }
+    }
+
+    /// A digest is a message of the user, and an answer that was stopped is dropped: some models refuse the two in a row.
+    #[test]
+    fn two_messages_of_the_user_in_a_row_are_separated_for_a_model_that_wants_it() {
+        let user = |text: &str| {
+            crate::types::Message::User(crate::types::UserMessage {
+                content: UserMessageContent::Text(text.into()),
+                timestamp: 1,
+                rest: Map::default(),
+            })
+        };
+        let context = Context {
+            system_prompt: Some("s".into()),
+            messages: vec![user("digest"), user("a")],
+            tools: None,
+        };
+        let model = model("local", 0.0, 0.0);
+        let mut compat = crate::providers::openai_completions::get_compat(&model);
+        let messages = |compat: &ResolvedCompat| {
+            convert_messages(&model, &context, compat)
+                .iter()
+                .map(|message| format!("{} {}", message["role"], message["content"]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            messages(&compat),
+            [r#""system" "s""#, r#""user" "digest""#, r#""user" "a""#]
+        );
+        compat.requires_assistant_after_tool_result = true;
+        assert_eq!(
+            messages(&compat),
+            [
+                r#""system" "s""#,
+                r#""user" "digest""#,
+                r#""assistant" """#,
+                r#""user" "a""#
+            ]
+        );
     }
 
     enum ByokBilling {
